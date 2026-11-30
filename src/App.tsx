@@ -1587,6 +1587,7 @@ export default function App() {
             {visitedTabs.has('audio-tools') && (
               <section hidden={currentTab !== 'audio-tools'} className="min-h-full">
                 <AudioTools
+                  active={currentTab === 'audio-tools'}
                   assistantAudioRequest={assistantAudioRequest}
                   onAssistantTaskRunningChange={updateAssistantTaskRunning}
                 />
@@ -1604,6 +1605,7 @@ export default function App() {
             {visitedTabs.has('sfx-library') && (
               <section hidden={currentTab !== 'sfx-library'} className="min-h-full">
                 <SfxLibrary
+                  active={currentTab === 'sfx-library'}
                   assistantSearchQuery={assistantLibrarySearchQuery}
                   assistantCategory={assistantLibraryCategory}
                   assistantSubcategory={assistantLibrarySubcategory}
@@ -1625,6 +1627,7 @@ export default function App() {
             {visitedTabs.has('video-soundtrack') && (
               <section hidden={currentTab !== 'video-soundtrack'} className="min-h-full">
                 <VideoSoundtrack
+                  active={currentTab === 'video-soundtrack'}
                   assistantVideoRequest={assistantVideoRequest}
                   onAssistantTaskRunningChange={updateAssistantTaskRunning}
                 />

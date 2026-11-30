@@ -600,12 +600,13 @@ const SoundRatingControl = React.memo(function SoundRatingControl({
 });
 
 interface SfxLibraryProps {
+  active: boolean;
   assistantSearchQuery?: string;
   assistantCategory?: string;
   assistantSubcategory?: string;
 }
 
-export default function SfxLibrary({ assistantSearchQuery = '', assistantCategory = '', assistantSubcategory = '' }: SfxLibraryProps) {
+export default function SfxLibrary({ active, assistantSearchQuery = '', assistantCategory = '', assistantSubcategory = '' }: SfxLibraryProps) {
   // --- States ---
   // Security lock states
   const [isAuthorized, setIsAuthorized] = useState(false);
@@ -2320,27 +2321,29 @@ export default function SfxLibrary({ assistantSearchQuery = '', assistantCategor
 
   // Spacebar to play/pause selected sound
   useEffect(() => {
+    if (!active) {
+      audioPlayerRef.current?.pause();
+      stopAudioProgressSync();
+      setIsPlaying(false);
+      return;
+    }
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Avoid firing when writing in text inputs
-      if (
-        document.activeElement?.tagName === 'INPUT' || 
-        document.activeElement?.tagName === 'TEXTAREA' || 
-        document.activeElement?.tagName === 'SELECT'
-      ) {
-        return;
-      }
+      const target = e.target;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select'))) return;
       if (e.code === 'Space') {
         e.preventDefault();
-        togglePlayPause();
+        if (!e.repeat) togglePlayPause();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [selectedSoundId, isPlaying]);
+  }, [active, selectedSoundId, isPlaying, stopAudioProgressSync]);
 
   const handlePlaybackError = (err: any) => {
+    if (err?.name === 'AbortError' || !audioPlayerRef.current?.isConnected || audioPlayerRef.current.closest('[hidden]')) return;
     console.warn("Audio playback failed, attempting fallback URL:", err);
     if (audioPlayerRef.current) {
       audioPlayerRef.current.src = 'https://assets.mixkit.co/active_storage/sfx/2568/2568-84.wav';
@@ -2357,7 +2360,7 @@ export default function SfxLibrary({ assistantSearchQuery = '', assistantCategor
   };
 
   const handlePlaySound = (soundId: string) => {
-    if (!audioPlayerRef.current) return;
+    if (!audioPlayerRef.current || audioPlayerRef.current.closest('[hidden]')) return;
 
     const currentSelectedId = stateRef.current.selectedSoundId;
     const currentIsPlaying = stateRef.current.isPlaying;
@@ -2390,7 +2393,7 @@ export default function SfxLibrary({ assistantSearchQuery = '', assistantCategor
         
         // Wait a tiny tick for the browser/ref to register the src swap, then play
         setTimeout(() => {
-          if (audioPlayerRef.current) {
+          if (audioPlayerRef.current && !audioPlayerRef.current.closest('[hidden]')) {
             audioPlayerRef.current.play()
               .then(() => {
                 setIsPlaying(true);
@@ -2412,6 +2415,7 @@ export default function SfxLibrary({ assistantSearchQuery = '', assistantCategor
 
     const boundedRatio = Math.max(0, Math.min(1, ratio));
     const startPlayback = () => {
+      if (!audioElement.isConnected || audioElement.closest('[hidden]')) return;
       const realDuration = Number.isFinite(audioElement.duration) && audioElement.duration > 0
         ? audioElement.duration
         : targetSound.duration;
@@ -4652,7 +4656,14 @@ export default function SfxLibrary({ assistantSearchQuery = '', assistantCategor
               ref={audioPlayerRef}
               src={getAudioSourceUrl(selectedSound)}
               onLoadedMetadata={() => syncAudioProgressFromElement()}
-              onPlay={() => startAudioProgressSync()}
+              onPlay={event => {
+                const audio = event.currentTarget;
+                if (audio.closest('[hidden]')) {
+                  audio.pause();
+                  return;
+                }
+                startAudioProgressSync();
+              }}
               onPause={() => {
                 stopAudioProgressSync();
                 syncAudioProgressFromElement();

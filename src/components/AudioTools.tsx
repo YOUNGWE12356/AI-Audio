@@ -197,11 +197,12 @@ function measureFactorySource(buffer: AudioBuffer): FactorySourceLoudness {
 }
 
 interface AudioToolsProps {
+  active: boolean;
   assistantAudioRequest?: AssistantAudioRequest | null;
   onAssistantTaskRunningChange?: (requestId: string, running: boolean) => void;
 }
 
-export default function AudioTools({ assistantAudioRequest = null, onAssistantTaskRunningChange }: AudioToolsProps) {
+export default function AudioTools({ active, assistantAudioRequest = null, onAssistantTaskRunningChange }: AudioToolsProps) {
   const [activeSubTab, setActiveSubTab] = useState<'workstation' | 'analysis' | 'factory' | 'midi' | 'renamer' | 'music-analysis-naming' | 'isolation' | 'music-separation'>(() => {
     const target = sessionStorage.getItem('assistant_audio_tools_target');
     sessionStorage.removeItem('assistant_audio_tools_target');
@@ -1535,6 +1536,7 @@ export default function AudioTools({ assistantAudioRequest = null, onAssistantTa
           ========================================================== */}
       {activeSubTab === 'workstation' && (
         <AudioWorkstation
+          active={active}
           pendingImport={pendingWorkstationImport}
           onPendingImportConsumed={(id) => {
             setPendingWorkstationImport((current) => (current?.id === id ? null : current));

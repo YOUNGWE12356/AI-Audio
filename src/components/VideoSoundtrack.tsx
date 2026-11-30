@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { flushSync } from 'react-dom';
 import { assistantWorkspaceHeaders, reportAssistantWorkspaceProgress, useAssistantWorkspace } from '../services/assistantWorkspaceClient';
 import { analyzeVideoInBackground, pendingVideoAnalysis, videoAnalysisSummary } from '../services/videoAnalysisClient';
@@ -988,11 +988,12 @@ const isStereoWaveform = (channelPeakRanges: WaveformPeakRange[][]) => (
 );
 
 interface VideoSoundtrackProps {
+  active: boolean;
   assistantVideoRequest?: AssistantVideoRequest | null;
   onAssistantTaskRunningChange?: (requestId: string, running: boolean) => void;
 }
 
-export default function VideoSoundtrack({ assistantVideoRequest = null, onAssistantTaskRunningChange }: VideoSoundtrackProps) {
+export default function VideoSoundtrack({ active, assistantVideoRequest = null, onAssistantTaskRunningChange }: VideoSoundtrackProps) {
   const [assistantWorkspaceActivity, setAssistantWorkspaceActivity] = useState('');
   // Project saving and loading states
   const [isProjectActive, setIsProjectActive] = useState<boolean>(false);
@@ -1213,7 +1214,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewTokenRef = useRef(0);
 
-  const stopVoicePreview = () => {
+  const stopVoicePreview = useCallback(() => {
     previewTokenRef.current += 1;
     const previewAudio = previewAudioRef.current;
     if (previewAudio) {
@@ -1226,7 +1227,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
       window.speechSynthesis.cancel();
     }
     setPlayingVoiceId(null);
-  };
+  }, []);
 
   // Floating notification / prompt toast state
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
@@ -1681,8 +1682,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
 
       normalizedClips.forEach(clip => {
         if (clip.audioUrl) {
-          const audio = new Audio(clip.audioUrl);
-          preserveAudioPitch(audio);
+          const audio = createTimelineAudio(clip.id, clip.audioUrl);
           setClipPlaybackGain(clip.id, audio, getEffectiveClipVolume(clip, normalizedTracks));
           audio.playbackRate = getEffectiveClipSpeed(clip);
           audioInstancesRef.current[clip.id] = audio;
@@ -2587,8 +2587,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
     };
 
     if (copiedClip.audioUrl) {
-      const audio = new Audio(copiedClip.audioUrl);
-      preserveAudioPitch(audio);
+      const audio = createTimelineAudio(newId, copiedClip.audioUrl);
       setClipPlaybackGain(newId, audio, getEffectiveClipVolume(pastedClip, tracksRef.current));
       audio.playbackRate = getEffectiveClipSpeed(pastedClip);
       audioInstancesRef.current[newId] = audio;
@@ -2956,6 +2955,8 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
   const audioInstancesRef = useRef<{ [clipId: string]: HTMLAudioElement }>({});
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioRoutingRef = useRef<Record<string, { source: MediaElementAudioSourceNode; gain: GainNode }>>({});
+  const [clipPlaybackErrors, setClipPlaybackErrors] = useState<Record<string, string>>({});
+  const failedAudioElements = useRef(new WeakSet<HTMLAudioElement>());
 
   const handleTimelineWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     if (!event.ctrlKey) return;
@@ -3035,6 +3036,30 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
     return audioContextRef.current;
   };
 
+  const reportClipPlaybackError = (clipId: string, audio: HTMLAudioElement, message: string) => {
+    if (audioInstancesRef.current[clipId] !== audio || failedAudioElements.current.has(audio)) return;
+    failedAudioElements.current.add(audio);
+    setClipPlaybackErrors(current => ({ ...current, [clipId]: message }));
+  };
+
+  const createTimelineAudio = (clipId: string, url: string) => {
+    const audio = new Audio();
+    // Set the CORS mode before assigning even a same-origin URL, which can redirect to the CDN.
+    audio.crossOrigin = 'anonymous';
+    preserveAudioPitch(audio);
+    audio.addEventListener('error', () => {
+      reportClipPlaybackError(clipId, audio, '试听音频加载失败，请重试播放。');
+    });
+    audio.src = url;
+    setClipPlaybackErrors(current => {
+      if (!current[clipId]) return current;
+      const next = { ...current };
+      delete next[clipId];
+      return next;
+    });
+    return audio;
+  };
+
   const disconnectClipAudioRouting = (clipId: string) => {
     const routing = audioRoutingRef.current[clipId];
     if (!routing) return;
@@ -3102,9 +3127,18 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
   };
 
   const resumeAudioContextForPlayback = () => {
-    if (audioContextRef.current?.state === 'suspended') {
-      audioContextRef.current.resume().catch(() => {});
-    }
+    const context = getOrCreateAudioContext();
+    if (context?.state === 'suspended') void context.resume().catch(() => {});
+  };
+
+  const playTimelineAudio = (clipId: string, audio: HTMLAudioElement) => {
+    if (failedAudioElements.current.has(audio)) return;
+    void audio.play().catch(error => {
+      if (error?.name === 'AbortError') return;
+      reportClipPlaybackError(clipId, audio, error?.name === 'NotAllowedError'
+        ? '浏览器阻止了本次试听，请重试播放。'
+        : '试听音频无法播放，请重试。');
+    });
   };
 
   useEffect(() => {
@@ -3172,7 +3206,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
     nextClips.forEach(clip => {
       if (!clip.audioUrl) return;
       const existingAudio = audioInstancesRef.current[clip.id];
-      if (!existingAudio || existingAudio.src !== clip.audioUrl) {
+      if (!existingAudio || existingAudio.getAttribute('src') !== clip.audioUrl) {
         replaceCachedClipAudio(
           clip.id,
           clip.audioUrl,
@@ -3287,11 +3321,24 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
       try { previousAudio.currentTime = 0; } catch {}
       disconnectClipAudioRouting(clipId);
     }
-    const nextAudio = new Audio(audioUrl);
-    preserveAudioPitch(nextAudio);
+    const nextAudio = createTimelineAudio(clipId, audioUrl);
     setClipPlaybackGain(clipId, nextAudio, faderToGain(volume) * faderToGain(getTrackVolume(trackId, tracksRef.current)));
     nextAudio.playbackRate = speed;
     audioInstancesRef.current[clipId] = nextAudio;
+  };
+
+  const retryClipPlayback = (clip: TimelineClip) => {
+    if (!clip.audioUrl) return;
+    replaceCachedClipAudio(clip.id, clip.audioUrl, clip.volume, getEffectiveClipSpeed(clip), clip.trackId);
+    const position = videoRef.current && !videoLoadFailed ? videoRef.current.currentTime : currentTime;
+    const insideClip = position >= clip.startTime && position < clip.startTime + clip.duration;
+    const startAt = insideClip ? position : clip.startTime;
+    if (isPlaying) {
+      resumeAudioContextForPlayback();
+      seekTimelineToTime(startAt);
+    } else {
+      startPlayback(startAt);
+    }
   };
 
   const upsertOriginalAudioTrack = (
@@ -4063,7 +4110,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
   }, [videoFile?.url]);
 
   // Helper to safely set currentTime on media elements without throwing DOMExceptions
-  const setMediaTimeSafely = (media: HTMLMediaElement | null, time: number) => {
+  const setMediaTimeSafely = useCallback((media: HTMLMediaElement | null, time: number) => {
     if (!media) return;
     try {
       // Check readyState (must be > 0: HAVE_METADATA, HAVE_CURRENT_DATA, HAVE_FUTURE_DATA, HAVE_ENOUGH_DATA)
@@ -4073,7 +4120,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
     } catch (e) {
       console.warn('Failed to set media currentTime safely:', e);
     }
-  };
+  }, []);
 
   // Sync play/pause of audio clips with video state
   useEffect(() => {
@@ -4094,8 +4141,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
         
         let audio = audioInstancesRef.current[clip.id];
         if (!audio) {
-          audio = new Audio(clip.audioUrl);
-          preserveAudioPitch(audio);
+          audio = createTimelineAudio(clip.id, clip.audioUrl);
           audioInstancesRef.current[clip.id] = audio;
         }
         
@@ -4123,8 +4169,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
           const expectedAudioTime = sourceOffset + offset * clipSpeed;
           if (audio.paused) {
             setMediaTimeSafely(audio, expectedAudioTime);
-            resumeAudioContextForPlayback();
-            audio.play().catch(e => console.log('Audio play blocked:', e));
+            playTimelineAudio(clip.id, audio);
           } else {
             // Adjust current time if it drifts by more than 0.2s
             if (Math.abs(audio.currentTime - expectedAudioTime) > 0.2) {
@@ -4224,8 +4269,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
         if (isPlaying && audio.paused) {
           setMediaTimeSafely(audio, sourceOffset + offset * clipSpeed);
           audio.playbackRate = clipSpeed;
-          resumeAudioContextForPlayback();
-          audio.play().catch(e => console.log('Audio sync play failed:', e));
+          playTimelineAudio(clip.id, audio);
         }
       } else {
         if (!audio.paused) {
@@ -4235,7 +4279,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
     });
   };
 
-  const stopPlayback = (resetToStart = true) => {
+  const stopPlayback = useCallback((resetToStart = true) => {
     videoRef.current?.pause();
     (Object.values(audioInstancesRef.current) as HTMLAudioElement[]).forEach(audio => {
       audio.pause();
@@ -4246,7 +4290,13 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
       setCurrentTime(0);
       setMediaTimeSafely(videoRef.current, 0);
     }
-  };
+  }, [setMediaTimeSafely]);
+
+  useEffect(() => {
+    if (active) return;
+    stopPlayback(false);
+    if (playingVoiceId) stopVoicePreview();
+  }, [active, playingVoiceId, stopPlayback, stopVoicePreview]);
 
   const handleReturnHome = () => {
     stopPlayback(true);
@@ -4256,38 +4306,37 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
     setIsProjectActive(false);
   };
 
-  const togglePlay = () => {
-    const isVideoFunctional = videoRef.current && !videoLoadFailed;
-    if (isPlaying) {
-      stopPlayback(false);
-    } else {
-      // Loop back if at the end
-      if (currentTime >= safeDuration) {
-        setCurrentTime(0);
-        if (isVideoFunctional) {
-          setMediaTimeSafely(videoRef.current!, 0);
-        }
-      }
-      if (isVideoFunctional) {
-        videoRef.current?.play()
-          .then(() => setIsPlaying(true))
-          .catch(e => {
-            console.error(e);
-            setError('浏览器未能开始播放视频，请再次点击播放。');
-          });
-      } else {
-        setIsPlaying(true);
-      }
+  const startPlayback = (startAt?: number) => {
+    resumeAudioContextForPlayback();
+    if (startAt !== undefined || currentTime >= safeDuration) seekTimelineToTime(startAt ?? 0);
+    const video = videoLoadFailed ? null : videoRef.current;
+    if (!video) {
+      setIsPlaying(true);
+      return;
     }
+    void video.play()
+      .then(() => {
+        if (!video.closest('[hidden]') && !video.paused) setIsPlaying(true);
+      })
+      .catch(error => {
+        if (error?.name === 'AbortError') return;
+        console.error(error);
+        setError('浏览器未能开始播放视频，请再次点击播放。');
+      });
+  };
+
+  const togglePlay = () => {
+    if (isPlaying) stopPlayback(false);
+    else startPlayback();
   };
 
   // Copy/Paste and Playback keyboard shortcuts
   useEffect(() => {
+    if (!active || !showDAW) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-        return;
-      }
+      const target = e.target;
+      if (e.defaultPrevented) return;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select'))) return;
 
       const isCopy = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c';
       const isPaste = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v';
@@ -4302,7 +4351,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
       const isSelectTool = !e.ctrlKey && !e.metaKey && !e.altKey && e.key === '1';
       const isSplitTool = !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === '2' || e.key.toLowerCase() === 's');
       const isMuteTool = !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === '4' || e.key.toLowerCase() === 'm');
-      const isSpace = e.code === 'Space' || e.key === ' ';
+      const isSpace = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.code === 'Space' || e.key === ' ');
 
       if (isUndo) {
         e.preventDefault();
@@ -4398,7 +4447,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
         }
       } else if (isSpace) {
         e.preventDefault();
-        togglePlay();
+        if (!e.repeat) togglePlay();
       } else if (e.key === 'Escape') {
         setTimelineToolMode('select');
         setSelectedClipId(null);
@@ -4411,7 +4460,7 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [selectedClipId, selectedClipIds, selectedTrackId, clips, copiedClip, currentTime, safeDuration, isPlaying, videoLoadFailed, togglePlay, undoStack, redoStack]);
+  }, [active, showDAW, selectedClipId, selectedClipIds, selectedTrackId, clips, copiedClip, currentTime, safeDuration, isPlaying, videoLoadFailed, togglePlay, undoStack, redoStack]);
 
   const handleVideoLoaded = () => {
     lastFailedVideoUrlRef.current = null;
@@ -9877,6 +9926,12 @@ export default function VideoSoundtrack({ assistantVideoRequest = null, onAssist
                       )}
                       {selectedClip.audioUrl ? (
                         <div className="flex flex-col gap-2">
+                          {clipPlaybackErrors[selectedClip.id] && (
+                            <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 p-2 text-xs text-amber-300">
+                              <span>{clipPlaybackErrors[selectedClip.id]}</span>
+                              <button type="button" onClick={() => retryClipPlayback(selectedClip)} className="rounded border border-amber-500/40 px-2 py-1 font-semibold hover:bg-amber-500/20">重试播放</button>
+                            </div>
+                          )}
                           <div className={`flex items-center justify-center gap-2 rounded-lg border p-2 text-xs font-semibold ${
                             selectedClip.voiceDirty || selectedClip.timingDirty
                               ? 'border-amber-500/25 bg-amber-500/10 text-amber-300'

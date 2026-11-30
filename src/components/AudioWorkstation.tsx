@@ -142,11 +142,12 @@ const TOOL_CURSOR_BY_MODE: Record<ToolMode, string> = {
 };
 
 interface AudioWorkstationProps {
+  active: boolean;
   pendingImport?: { id: string; files: File[]; separateTracks?: boolean } | null;
   onPendingImportConsumed?: (id: string) => void;
 }
 
-export default function AudioWorkstation({ pendingImport = null, onPendingImportConsumed }: AudioWorkstationProps) {
+export default function AudioWorkstation({ active, pendingImport = null, onPendingImportConsumed }: AudioWorkstationProps) {
   // Web Audio Context reference
   const audioCtxRef = useRef<AudioContext | null>(null);
   
@@ -1076,6 +1077,10 @@ export default function AudioWorkstation({ pendingImport = null, onPendingImport
     setCurrentTime(time);
   };
 
+  useEffect(() => {
+    if (!active && isPlayingRef.current) handlePause();
+  }, [active, isPlaying]);
+
   // Stop playback and rewind to start
   const handleStop = () => {
     stopAllPlayback();
@@ -1367,8 +1372,9 @@ export default function AudioWorkstation({ pendingImport = null, onPendingImport
   };
 
   useEffect(() => {
+    if (!active) return;
     const handleKeyboardShortcuts = (event: KeyboardEvent) => {
-      if (showExportSetup || isEditableKeyboardTarget(event.target)) return;
+      if (event.defaultPrevented || showExportSetup || isEditableKeyboardTarget(event.target)) return;
 
       if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
@@ -1478,7 +1484,7 @@ export default function AudioWorkstation({ pendingImport = null, onPendingImport
 
     window.addEventListener('keydown', handleKeyboardShortcuts);
     return () => window.removeEventListener('keydown', handleKeyboardShortcuts);
-  }, [showExportSetup, selectedClip, tracks, copiedClip, currentTime, isPlaying, historyVersion]);
+  }, [active, showExportSetup, selectedClip, tracks, copiedClip, currentTime, isPlaying, historyVersion]);
 
   const createNormalizedBuffer = (buffer: AudioBuffer): AudioBuffer => {
     const ctx = getAudioContext();
