@@ -12,7 +12,6 @@ import {
   Upload, 
   FileText, 
   CheckCircle2, 
-  Copy, 
   Download, 
   Plus, 
   Trash2, 
@@ -29,7 +28,6 @@ import { motion, AnimatePresence } from 'motion/react';
 import { generateSfxRequirements, type ExistingSfxRequirementItem } from '../services/aiService';
 import type { AssistantRequirementsRequest } from './GlobalAssistant';
 import PointCostHint from './PointCostHint';
-import { copyText } from '../utils/copyText';
 import { requirementTableText } from '../utils/requirementTableTransfer';
 
 type TemplateType = 'game_sfx_general' | 'game_sfx_middleware' | 'voiceover_general' | 'voiceover_multilang';
@@ -726,7 +724,6 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
   const [loadingMessage, setLoadingMessage] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
-  const [tableActionMessage, setTableActionMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('已根据您的要求完美扩充并格式化。您可直接在下方表格中修改任何单元格！');
   const [activeGenerateMode, setActiveGenerateMode] = useState<GenerateMode>('replace');
   
@@ -1344,10 +1341,6 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
     const info = TEMPLATE_INFO[templateType];
     return requirementTableText(info.headers, rows.map(row => info.keys.map(key => getRequirementCellValue(row, key))));
   };
-  const handleCopyTable = async () => {
-    const copied = await copyText(getTableText());
-    setTableActionMessage(copied ? '需求表已复制，可粘贴到 AI 音效的批量制作输入框。' : '复制失败，请允许剪贴板访问，或点击“批量生成音效”直接带入。');
-  };
 
   // Export to CSV UTF-8 with BOM
   const handleExportCSV = () => {
@@ -1762,14 +1755,6 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
             </button>
             <div className="w-[1px] h-4 bg-slate-250 mx-1" />
             <button
-              id="btn-copy-requirements"
-              disabled={!rows.length || loading}
-              onClick={() => void handleCopyTable()}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-xl text-[11px] font-semibold border border-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Copy className="w-3 h-3" />复制需求表
-            </button>
-            <button
               id="btn-batch-generate-sfx"
               disabled={!rows.length || loading}
               onClick={() => onBatchSfxRequest(getTableText())}
@@ -1783,16 +1768,15 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
               disabled={rows.length === 0}
               onClick={handleExportCSV}
               className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-100 disabled:text-slate-400 text-white rounded-xl text-[11px] font-bold transition-all shadow-sm"
-              title="直接导出符合 Excel 国标的 CSV 格式表格"
+              title="下载 CSV 表格"
             >
               <Download className="w-3 h-3" />
-              <span>直接导出下载</span>
+              <span>下载表格</span>
             </button>
           </div>
         </div>
 
         {/* Scrollable Table Stage */}
-        {tableActionMessage && <p role="status" className="text-xs text-slate-600">{tableActionMessage}</p>}
         <div className={`overflow-x-auto w-full custom-scrollbar border border-slate-200 rounded-xl bg-white ${resizingColumn !== null ? 'select-none' : ''}`}>
           {rows.length === 0 ? (
             <div className="p-12 text-center flex flex-col items-center justify-center space-y-3">
