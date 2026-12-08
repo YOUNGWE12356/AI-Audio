@@ -2633,15 +2633,22 @@ async function startServer() {
     maxUploadBytes: MAX_UPLOAD_BYTES,
   }));
 
-  const sendAudioBlob = async (res: express.Response, blob: Blob) => {
+  const sendAudioBlob = async (res: express.Response, blob: Blob, allowUnarchived = false) => {
     const bytes = Buffer.from(await blob.arrayBuffer());
     if (mediaStorage) {
       const extension = blob.type.includes('wav') ? '.wav' : blob.type.includes('ogg') ? '.ogg' : '.mp3';
       const fileName = `generated_${randomUUID()}${extension}`;
       const file = path.join(getUploadsDir(), fileName);
-      await fs.promises.writeFile(file, bytes);
-      const url = await mediaStorage.publish(currentUserId(), `/uploads/${fileName}`);
-      res.setHeader('X-Audio-CDN-URL', url);
+      try {
+        await fs.promises.writeFile(file, bytes);
+        const url = await mediaStorage.publish(currentUserId(), `/uploads/${fileName}`);
+        res.setHeader('X-Audio-CDN-URL', url);
+      } catch (error) {
+        if (!allowUnarchived) throw error;
+        logSafeError('voice.archive.failed', error);
+        await safeUnlink(file);
+        res.setHeader('X-Audio-Storage-Status', 'unarchived');
+      }
     }
     res.setHeader('Content-Type', blob.type || 'audio/mpeg');
     return res.send(bytes);
@@ -6368,7 +6375,7 @@ async function startServer() {
           ...(Number.isFinite(seed) ? { seed } : {}),
         },
       );
-    }));
+    }), true);
     }),
   );
 

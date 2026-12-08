@@ -40,7 +40,7 @@ export async function uploadCdnFile(file: string, namespace = 'media', config = 
   await new Promise<void>((resolve, reject) => {
     uploader.putFile(token, key, file, new qiniu.form_up.PutExtra(), (error, _body, info) => {
       if (error || info?.statusCode !== 200) reject(Object.assign(new Error('CDN 上传失败，请重试。'),
-        { code: 'CDN_UPLOAD_FAILED', status: 502 }));
+        { code: 'CDN_UPLOAD_FAILED', status: 502, upstreamStatus: info?.statusCode }));
       else resolve();
     });
   });

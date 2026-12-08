@@ -23,13 +23,18 @@ test('real server: CDN upload, library archive, processing after cache loss and 
   fs.writeFileSync(preload, `const fs = require('node:fs'), path = require('node:path');
 const qiniu = require(${JSON.stringify(path.join(project, 'node_modules', 'qiniu'))});
 const root = ${JSON.stringify(remote)};
+let voiceUploadCount = 0;
 qiniu.form_up.FormUploader.prototype.putFile = function(token,key,file,extra,callback) {
+  if (path.basename(file).startsWith('generated_') && ++voiceUploadCount === 1) {
+    callback(null, {}, {statusCode:503}); return;
+  }
   const destination = path.join(root,key); fs.mkdirSync(path.dirname(destination),{recursive:true}); fs.copyFileSync(file,destination);
   callback(null, {}, {statusCode:200});
 };
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async function(input,init) {
   const url = String(input);
+  if (url.startsWith('https://api.elevenlabs.io/v1/text-to-speech/')) return new Response('voice-fixture',{headers:{'Content-Type':'audio/mpeg'}});
   if (url.startsWith('https://cdn.example.test/')) return new Response(fs.readFileSync(path.join(root,new URL(url).pathname)),{headers:{'Content-Type':'audio/wav'}});
   return originalFetch(input,init);
 };`);
@@ -42,6 +47,7 @@ globalThis.fetch = async function(input,init) {
       AUTH_USERS_JSON: JSON.stringify([{ id: 'alice', displayName: 'Alice', passwordHash }]), FEISHU_AUTH_ENABLED: 'false',
       SFX_LIBRARY_ADMIN_PASSWORD: adminPassword, UPLOADS_CLEANUP_ENABLED: 'false', MEDIA_STORAGE_MODE: 'cdn', SFX_LIBRARY_DIR: '',
       QINIU_ACCESS_KEY: 'fixture-access', QINIU_SECRET_KEY: 'fixture-secret', QINIU_BUCKET: 'fixture-bucket', QINIU_CDN_DOMAIN: 'https://cdn.example.test',
+      ELEVENLABS_API_KEY: 'fixture-elevenlabs',
     }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   t.after(async () => {
@@ -59,6 +65,16 @@ globalThis.fetch = async function(input,init) {
   const request = (url: string, init: RequestInit = {}) => fetch(base + url, { ...init, redirect: 'manual', headers: { Origin: origin, Cookie: cookie, ...init.headers } });
   const login = await request('/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'alice', password }) });
   assert.equal(login.status, 200); cookie = login.headers.get('set-cookie')!.split(';')[0];
+  const generateVoice = () => request('/api/ai/elevenlabs/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'Voice fixture', voiceId: 'fixtureVoice' }) });
+  const voiceWithoutArchive = await generateVoice();
+  assert.equal(voiceWithoutArchive.status, 200, await voiceWithoutArchive.clone().text());
+  assert.equal(voiceWithoutArchive.headers.get('X-Audio-Storage-Status'), 'unarchived');
+  assert.equal(voiceWithoutArchive.headers.get('X-Audio-CDN-URL'), null);
+  assert.equal(await voiceWithoutArchive.text(), 'voice-fixture');
+  const archivedVoice = await generateVoice();
+  assert.equal(archivedVoice.status, 200);
+  assert.match(archivedVoice.headers.get('X-Audio-CDN-URL') || '', /^https:\/\/cdn\.example\.test\//);
+  assert.equal(await archivedVoice.text(), 'voice-fixture');
   assert.equal((await request('/api/sfx/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: adminPassword }) })).status, 200);
   const wav = pcmWav(.25);
   const upload = await request('/api/sfx/library/upload', { method: 'POST', headers: { 'Content-Type': 'audio/wav', 'x-filename-utf8-base64': Buffer.from('确认音效.wav').toString('base64') }, body: wav });

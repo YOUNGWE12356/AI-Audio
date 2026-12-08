@@ -10,6 +10,20 @@ test('generated blobs reuse the server CDN URL without uploading again', async (
   assert.equal(await uploadMediaBlob(blob), 'https://cdn.example.test/generated.wav');
 });
 
+test('unarchived voice responses play the audio bytes instead of reusing the POST URL', async () => {
+  const response = new Response('voice-audio', { headers: {
+    'Content-Type': 'audio/mpeg', 'X-Audio-Storage-Status': 'unarchived',
+  } });
+  Object.defineProperty(response, 'url', { value: 'https://app.example.test/api/ai/elevenlabs/voice' });
+  const url = createMediaUrl(await readMediaBlob(response));
+  try {
+    assert.match(url, /^blob:/);
+    assert.equal(await (await fetch(url)).text(), 'voice-audio');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+});
+
 test('browser history persists CDN URLs and attachment metadata, with no audio binaries', async t => {
   const originalFetch = globalThis.fetch, originalWindow = (globalThis as any).window;
   const metadata = new Map<string, string>();

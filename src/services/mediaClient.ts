@@ -5,6 +5,7 @@ export const rememberMediaUrl = (blob: Blob, url: string) => { blobUrls.set(blob
 
 export async function readMediaBlob(response: Response) {
   const blob = await response.blob();
+  if (response.headers.get('X-Audio-Storage-Status') === 'unarchived') return blob;
   const url = response.headers.get('X-Audio-CDN-URL') || (response.url.startsWith('https://') ? response.url : '');
   if (url.startsWith('https://')) blobUrls.set(blob, url);
   return blob;
