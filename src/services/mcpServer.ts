@@ -31,6 +31,8 @@ const validId = (id: string) => /^[a-f0-9-]{36}$/i.test(id);
 const mimeFor = (name: string) => ({ '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.aif': 'audio/aiff', '.aiff': 'audio/aiff', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.json': 'application/json', '.zip': 'application/zip', '.mid': 'audio/midi' }[path.extname(name).toLowerCase()] || 'text/plain');
 const allowedName = (name: string) => /\.(?:wav|mp3|m4a|aac|ogg|opus|flac|aiff?|mp4|m4v|mov|mkv|webm|png|jpe?g|webp|txt|md|csv|tsv|json|docx|xlsx|zip|mid)$/i.test(name);
 const MAX_FILE = 100 * 1024 * 1024;
+const SPEECH_ENDPOINT = '/api/ai/elevenlabs/voice';
+const TEMPORARY_AUDIO_NOTICE = '音频已生成，尚未归档到 CDN。请使用下载链接及时保存。';
 const errorText = (error: unknown) => {
   if (String((error as { code?: unknown })?.code || '').startsWith('ELEVENLABS_')) return audioFailureMessage(error, '音效生成失败，请稍后重试。');
   if (/^E[A-Z_]+$/.test(String((error as NodeJS.ErrnoException)?.code || ''))) return '文件读取或保存失败，请重试；已有文件保留。';
@@ -100,7 +102,7 @@ export function createAudioMcp(options: Options) {
       if (!result) throw new Error('文件不存在或无权访问，请重新上传文件。');
       return result;
     };
-    const register = async (url: string, name: string, generated = true): Promise<AssistantAsset> => {
+    const register = async (url: string, name: string, generated = true, temporary = false): Promise<AssistantAsset> => {
       const storage = getMediaStorage();
       if (storage && isCdnUrl(url)) {
         const file = await storage.importUrl(owner, url);
@@ -137,13 +139,15 @@ export function createAudioMcp(options: Options) {
         return copied;
       }
       const existing = assets.find(a => a.url === url);
-      const storedUrl = storage ? await storage.publish(owner, url) : url;
+      const isTemporary = temporary || existing?.storageStatus === 'temporary';
+      const storedUrl = storage && !isTemporary ? await storage.publish(owner, url) : url;
       const value: AssistantAsset = { id: existing?.id || randomUUID(), name: safeAgentName(name), url: storedUrl, mimeType: mimeFor(name), size: stat.size,
-        generated, duration: /^(?:audio|video)\//.test(mimeFor(name)) ? await probeDuration(options.ffmpeg, disk, signal) : undefined };
+        generated, duration: existing?.duration ?? (/^(?:audio|video)\//.test(mimeFor(name)) ? await probeDuration(options.ffmpeg, disk, signal) : undefined),
+        ...(isTemporary ? { storageStatus: 'temporary' } : {}) };
       if (existing) Object.assign(existing, value); else assets.push(value);
       persist(); return value;
     };
-    const save = async (bytes: Buffer, name: string, mime?: string, generated = true): Promise<AssistantAsset> => {
+    const save = async (bytes: Buffer, name: string, mime?: string, generated = true, temporary = false): Promise<AssistantAsset> => {
       if (bytes.length > MAX_FILE || assets.length >= 20000) throw new Error('文件超过存储限制。');
       const ext = path.extname(safeAgentName(name)).replace(/[^.a-z0-9]/gi, '').slice(0, 9) || '.bin';
       const url = `/uploads/mcp_${randomUUID()}${ext}`;
@@ -151,7 +155,7 @@ export function createAudioMcp(options: Options) {
       fs.writeFileSync(filePath(value), bytes, { flag: 'wx', mode: 0o600 });
       // Empty files are output reservations used by the existing FFmpeg tools.
       if (!bytes.length) return value;
-      const registered = await register(url, name, generated);
+      const registered = await register(url, name, generated, temporary);
       if (mime) { registered.mimeType = mime; persist(); }
       return registered;
     };
@@ -185,7 +189,18 @@ export function createAudioMcp(options: Options) {
       }
       if (!response.ok) throw Object.assign(new Error(`调用失败 (${response.status})`), { status: response.status });
       const extension = mime.includes('wav') ? '.wav' : mime.includes('ogg') ? '.ogg' : mime.includes('zip') ? '.zip' : '.mp3';
-      const output = await save(Buffer.from(await response.arrayBuffer()), `生成结果${extension}`, mime);
+      const outputName = `生成结果${extension}`;
+      const storage = getMediaStorage();
+      const archiveUrl = response.headers.get('X-Audio-CDN-URL');
+      if (endpoint === SPEECH_ENDPOINT && storage && archiveUrl && isCdnUrl(archiveUrl) && storage.relative(owner, archiveUrl)) {
+        await response.body?.cancel();
+        const output = await register(archiveUrl, outputName);
+        return { audioUrl: output.url, asset: output };
+      }
+      // The speech route has already attempted CDN archival. Keep the returned bytes
+      // in the account's existing private upload directory when that attempt failed.
+      const temporary = endpoint === SPEECH_ENDPOINT && response.headers.get('X-Audio-Storage-Status') === 'unarchived';
+      const output = await save(Buffer.from(await response.arrayBuffer()), outputName, mime, true, temporary);
       return { audioUrl: output.url, asset: output };
     };
     return { assets, signal, request, asset, filePath, register, save, progress,
@@ -203,7 +218,16 @@ export function createAudioMcp(options: Options) {
     if (Array.isArray(value)) return value.map(decorate);
     if (!value || typeof value !== 'object') return value;
     const result = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, decorate(v)]));
-    if (value.id && value.url && value.mimeType && value.name) result.downloadUrl = `${options.origin}/api/mcp/files/${value.id}`;
+    if (value.id && value.url && value.mimeType && value.name) {
+      result.downloadUrl = `${options.origin}/api/mcp/files/${value.id}`;
+      if (value.storageStatus === 'temporary') {
+        result.url = result.downloadUrl;
+        result.storageNotice = TEMPORARY_AUDIO_NOTICE;
+      }
+    }
+    if (value.asset?.storageStatus === 'temporary' && value.audioUrl === value.asset.url) {
+      result.audioUrl = result.asset.downloadUrl;
+    }
     return result;
   };
   const validate = (tool: AgentTool, args: unknown) => {

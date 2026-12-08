@@ -6,6 +6,7 @@ export type AssistantAsset = {
   size: number;
   duration?: number;
   generated?: boolean;
+  storageStatus?: 'temporary';
   metadata?: Record<string, unknown>;
 };
 export type AssistantMessage = {

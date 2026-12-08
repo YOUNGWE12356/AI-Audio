@@ -43,7 +43,11 @@ for (const cdn of [false, true]) test(`official MCP client (${cdn ? 'CDN' : 'loc
   const domain = 'https://cdn.example.test';
   process.env.QINIU_CDN_DOMAIN = domain;
   const remote = new Map<string, Buffer>();
+  let uploadAttempts = 0;
+  let cdnUnavailable = false;
   const storage = cdn ? new MediaStorage(path.join(dir, 'data'), async file => {
+    uploadAttempts++;
+    if (cdnUnavailable) throw Object.assign(new Error('CDN upload failed'), { code: 'CDN_UPLOAD_FAILED', status: 502 });
     const url = `${domain}/ai-audio/${path.basename(file)}`;
     remote.set(url, fs.readFileSync(file)); return url;
   }, async (url, file) => {
@@ -79,7 +83,23 @@ for (const cdn of [false, true]) test(`official MCP client (${cdn ? 'CDN' : 'loc
     fs.writeFileSync(`${file}.source.json`, JSON.stringify({ source: 'envato', sourceUrl: 'https://example.test/item' }));
     res.json({ url: '/uploads/online_sfx_preview.wav' });
   });
-  app.post('/api/ai/elevenlabs/voice', (req, res) => { voiceCalls++; assert.equal(req.body.languageCode, 'zh'); res.type('audio/wav').send(wav); });
+  app.post('/api/ai/elevenlabs/voice', async (req, res, next) => {
+    voiceCalls++;
+    assert.equal(req.body.languageCode, 'zh');
+    if (storage) {
+      const filename = `generated_${voiceCalls}.wav`;
+      const file = path.join(currentUploadDirectory(), filename);
+      fs.writeFileSync(file, wav);
+      try {
+        res.setHeader('X-Audio-CDN-URL', await storage.publish(currentUserId(), `/uploads/${filename}`));
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'CDN_UPLOAD_FAILED') return next(error);
+        fs.unlinkSync(file);
+        res.setHeader('X-Audio-Storage-Status', 'unarchived');
+      }
+    }
+    res.type('audio/wav').send(wav);
+  });
   let busyResponses = 0, activeSearches = 0, maxActiveSearches = 0;
   app.post('/api/ai/sfx-batch/search', async (req, res) => {
     batchSearchCalls++;
@@ -150,7 +170,47 @@ for (const cdn of [false, true]) test(`official MCP client (${cdn ? 'CDN' : 'loc
   assert.equal((await fetch(`${base}/api/mcp/files/${processed.id}`, { headers: { authorization: `Bearer ${bob.token}` } })).status, 404);
   const form = new FormData(); form.append('file', new Blob([wav]), 'another.wav');
   const multipart = await fetch(`${base}/api/mcp/files`, { method: 'POST', headers: { authorization: `Bearer ${alice.token}` }, body: form }); assert.equal(multipart.status, 200);
-  jsonResult(await client.callTool({ name: 'generate_speech', arguments: { voiceId: 'real-id', text: '你好', name: '配音', languageCode: 'zh' } })); assert.equal(voiceCalls, 1);
+  const voiceArgs = { voiceId: 'real-id', text: '你好', name: '配音', languageCode: 'zh' };
+  const beforeVoice = uploadAttempts;
+  const speech = jsonResult(await client.callTool({ name: 'generate_speech', arguments: voiceArgs }));
+  assert.equal(voiceCalls, 1);
+  assert.equal(speech.assets[0].name, '配音.wav');
+  assert.equal(speech.assets[0].storageStatus, undefined);
+  if (storage) {
+    assert.match(speech.audioUrl, /^https:\/\/cdn\.example\.test\/ai-audio\/generated_1\.wav$/);
+    assert.equal(uploadAttempts - beforeVoice, 1, 'MCP reuses the successful archive');
+
+    cdnUnavailable = true;
+    const beforeFailure = uploadAttempts;
+    const fallback = jsonResult(await client.callTool({ name: 'generate_speech', arguments: { ...voiceArgs, name: '临时配音' } }));
+    assert.equal(voiceCalls, 2);
+    assert.equal(uploadAttempts - beforeFailure, 1, 'MCP does not retry the failed voice upload');
+    const temporary = fallback.assets[0];
+    assert.equal(temporary.name, '临时配音.wav');
+    assert.equal(temporary.storageStatus, 'temporary');
+    assert.match(temporary.storageNotice, /尚未归档/);
+    assert.equal(temporary.duration, 1);
+    assert.equal(fallback.audioUrl, `${origin}/api/mcp/files/${temporary.id}`);
+    assert.equal(temporary.url, temporary.downloadUrl);
+    const temporaryPath = `/api/mcp/files/${temporary.id}`;
+    const downloadedVoice = await fetch(`${base}${temporaryPath}`, { headers: { authorization: `Bearer ${alice.token}` }, redirect: 'manual' });
+    assert.equal(downloadedVoice.status, 200);
+    assert.deepEqual(Buffer.from(await downloadedVoice.arrayBuffer()), wav);
+    assert.equal((await fetch(`${base}${temporaryPath}`)).status, 401);
+    assert.equal((await fetch(`${base}${temporaryPath}`, { headers: { authorization: `Bearer ${bob.token}` } })).status, 404);
+    const readVoice = jsonResult(await client.callTool({ name: 'read_asset', arguments: { assetId: temporary.id, length: 32 } }));
+    assert.deepEqual(Buffer.from(readVoice.base64, 'base64'), wav.subarray(0, 32));
+
+    const beforeBatch = uploadAttempts;
+    const batch = jsonResult(await client.callTool({ name: 'generate_speech_batch', arguments: {
+      voiceId: voiceArgs.voiceId, languageCode: 'zh', items: [{ name: '第一句', text: '你好' }, { name: '第二句', text: '再见' }],
+    } }));
+    assert.equal(voiceCalls, 4);
+    assert.equal(uploadAttempts - beforeBatch, 2);
+    assert.equal(batch.completedCount, 2);
+    assert.deepEqual(batch.assets.map((asset: any) => [asset.name, asset.storageStatus]), [['第一句.wav', 'temporary'], ['第二句.wav', 'temporary']]);
+    cdnUnavailable = false;
+  }
   jsonResult(await client.callTool({ name: 'search_online_sound_effects', arguments: { keywords: '关门', searchQuery: 'door slam' } })); assert.equal(searchCalls, 1);
   const captured = jsonResult(await client.callTool({ name: 'capture_online_sound_effect', arguments: { id: 'ticket', name: '关门.wav' } })).asset;
   assert.equal(captured.metadata.source, 'envato');
