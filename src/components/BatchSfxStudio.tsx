@@ -50,7 +50,6 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
   const projectSaveQueue = useRef(Promise.resolve());
   const projectSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [instructions, setInstructions] = useState('');
-  const [append, setAppend] = useState(true);
   const [sourceExpanded, setSourceExpanded] = useState(true);
   const [activeRowId, setActiveRowId] = useState('');
   const [activeOccurrenceIndex, setActiveOccurrenceIndex] = useState(0);
@@ -66,7 +65,6 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
   const [zipping, setZipping] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
-  const [pendingAnalysis, setPendingAnalysis] = useState<{ regenerate: boolean } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const instructionsRef = useRef<HTMLTextAreaElement>(null);
   const consumedInputRequest = useRef<string | null>(null);
@@ -98,13 +96,11 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
     if (!inputRequest || consumedInputRequest.current === inputRequest.id || !active || !hydrated || busy || queueing || clearing || zipping) return;
     consumedInputRequest.current = inputRequest.id;
     setInstructions(inputRequest.text);
-    // A transferred table is its own source. Retain the video and completed audio,
-    // but do not re-analyze an old upload alongside this unrelated table.
+    // A transferred table is its own source. Analyze it without the previous upload.
     setFile(null);
-    setAppend(true);
     setSourceExpanded(true);
-    setPendingAnalysis(null); setShowClearConfirm(false); setError('');
-    setMessage('需求表已带入，点击“分析并列出需求”继续。原有音效列表已保留。');
+    setShowClearConfirm(false); setError('');
+    setMessage('需求表已带入，点击“分析并列出需求”开始新一轮。');
     setInputFocusRequest(inputRequest.id);
   }, [inputRequest, active, hydrated, busy, queueing, clearing, zipping]);
   useEffect(() => {
@@ -118,7 +114,7 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
     const timer = setTimeout(() => {
       projectSaveTimer.current = null;
       projectSaveQueue.current = projectSaveQueue.current.then(() => saveBatchProject(rows)).catch(() => setStorageWarning('素材保存到 CDN 失败，请检查网络后重试；已确认音效仍可下载。'));
-    }, 700);
+    }, rows.length ? 700 : 0);
     projectSaveTimer.current = timer;
     return () => clearTimeout(timer);
   }, [rows, hydrated, clearing]);
@@ -152,8 +148,8 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
       await clearBatchWorkspace();
       setActiveAudioId(null); setTimelineDetails(false); setActiveRowId('');
       setRows([]); setFile(null); setVideoAsset(null); setVideoDuration(0);
-      setInstructions(''); setAppend(true); setSourceExpanded(true); setStorageWarning('');
-      setShowClearConfirm(false); setPendingAnalysis(null);
+      setInstructions(''); setSourceExpanded(true); setStorageWarning('');
+      setShowClearConfirm(false);
       if (inputRef.current) inputRef.current.value = '';
       urls.current.forEach(url => URL.revokeObjectURL(url)); urls.current.clear();
       setMessage('工作区已清空，可上传新素材开始制作。');
@@ -163,17 +159,23 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
   const chooseFile = (next: File) => {
     try {
       const kind = validateSfxBatchFile(next);
-      setFile(next); setError(''); setSourceExpanded(true); setTimelineDetails(false); setActiveAudioId(null); setPendingAnalysis(null);
+      setFile(next); setError(''); setSourceExpanded(true); setTimelineDetails(false); setActiveAudioId(null);
       if (kind === 'video') storeVideo({ id: batchId(), file: next });
       else if (videoAsset) storeVideo(null);
     }
     catch (e) { setError(errorText(e)); }
   };
-  const analyze = async (regenerate = false) => {
-    if (busyRef.current) return;
-    const appendResults = !regenerate && append;
-    setPendingAnalysis(null);
+  const analyze = async () => {
+    if (busyRef.current || !hydrated || zipping || clearing) return;
+    setShowClearConfirm(false);
+    if (!file && !instructions.trim()) {
+      setError('请填写需求或上传素材。'); setMessage(''); setSourceExpanded(true);
+      return;
+    }
     busyRef.current = true; setBusy(true); setError(''); setMessage('正在准备分析素材…');
+    setRows([]);
+    setActiveRowId(''); setActiveOccurrenceIndex(0); setActiveAudioId(null); setTimelineDetails(false);
+    urls.current.forEach(url => URL.revokeObjectURL(url)); urls.current.clear();
     try {
       const input = await prepareSfxBatchInput(file, instructions, setMessage);
       const analysisVideo = file && validateSfxBatchFile(file) === 'video' ? videoAsset : null;
@@ -183,36 +185,20 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
       const excluded = analysis.excludedItems.length ? `另有${analysis.excludedItems.length}条非音效需求未进入音效制作：${analysis.excludedItems.map(item => `${item.name}（${item.reason}）`).join('；')}。` : '';
       const inventory = analysis.sourceItemCount !== undefined ? `原表共${analysis.sourceItemCount}条，已逐条核对。` : '';
       if (!requirements.length) {
-        if (analysis.excludedItems.length) { setMessage(`${inventory}${excluded}当前列表已保留。`); return; }
+        if (analysis.excludedItems.length) { setMessage(`${inventory}${excluded}`); return; }
         throw new Error('未识别到音效需求，请补充场景说明或更清晰的素材。');
       }
-      if ((appendResults ? rowsRef.current.length : 0) + requirements.length > SFX_BATCH_MAX_ROWS) throw new Error(`合并后超过${SFX_BATCH_MAX_ROWS}条，请分批制作或关闭“追加到现有列表”。`);
       const next = requirements.map(row => {
         const range = analysisVideo ? batchTimeRange(row, videoDuration) : null;
         return { ...row, searchQuerySource: batchQuerySource(row), ...(analysisVideo ? { videoId: analysisVideo.id } : {}),
           ...(range ? { endTime: range.end, duration: row.occurrences?.length ? row.duration : Math.max(0.5, Math.min(30, range.end - range.start)) } : {}),
           selected: true, versions: [], excludedSources: [], status: '待制作' };
       });
-      if (!appendResults) {
-        setActiveAudioId(null); setTimelineDetails(false);
-        urls.current.forEach(url => URL.revokeObjectURL(url)); urls.current.clear();
-      }
-      setRows(current => appendResults ? [...current, ...next] : next);
+      setRows(next);
       const unlocatedCount = analysisVideo ? next.filter(row => !batchTimeRange(row, videoDuration)).length : 0;
-      setActiveRowId(next[0].id); setActiveOccurrenceIndex(0); setSourceExpanded(false); setMessage(`${inventory}${regenerate ? '已重新生成' : '分析完成，新增'} ${next.length} 条音效需求。${excluded}${unlocatedCount ? `其中 ${unlocatedCount} 条待定位，可在需求表填写范围。` : ''}`);
+      setActiveRowId(next[0].id); setSourceExpanded(false); setMessage(`${inventory}分析完成，共 ${next.length} 条音效需求。${excluded}${unlocatedCount ? `其中 ${unlocatedCount} 条待定位，可在需求表填写范围。` : ''}`);
     } catch (e) { setError(errorText(e)); setMessage(''); }
     finally { busyRef.current = false; setBusy(false); window.dispatchEvent(new Event('ai-audio:usage-updated')); }
-  };
-  const requestAnalysis = (regenerate = false) => {
-    if (busyRef.current || !hydrated || zipping || clearing) return;
-    setShowClearConfirm(false);
-    if (!file && !instructions.trim()) {
-      setPendingAnalysis(null); setError('请重新上传文件。'); setMessage(''); setSourceExpanded(true);
-      return;
-    }
-    if ((regenerate || !append) && rowsRef.current.some(row => row.versions.length)) {
-      setPendingAnalysis({ regenerate });
-    } else void analyze(regenerate);
   };
   const add = (time?: number) => {
     if (busyRef.current || !hydrated || rowsRef.current.length >= SFX_BATCH_MAX_ROWS) return;
@@ -396,13 +382,15 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
 
   return <div className="space-y-5">
     <section className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="flex items-center gap-2 text-sm font-bold text-slate-800"><FileUp size={18} className="text-emerald-600" />素材与需求分析</h3><div className="flex flex-wrap items-center gap-3">{!!rows.length && <button type="button" className={buttonClass} disabled={locked || queueing || zipping} onClick={() => requestAnalysis(true)}><RotateCcw size={14} />重新生成需求表</button>}<button type="button" className={`${buttonClass} hover:!border-red-300 hover:!text-red-600`} disabled={locked || queueing || zipping || (!rows.length && !file && !videoAsset && !instructions.trim())} onClick={() => { setPendingAnalysis(null); setShowClearConfirm(true); }}>{clearing ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}{clearing ? '正在清空…' : '清空工作区'}</button><button type="button" className="flex items-center gap-2 text-xs text-slate-500" aria-expanded={sourceExpanded} aria-controls="batch-sfx-source" onClick={() => setSourceExpanded(current => !current)}>{sourceExpanded ? '收起分析设置' : '展开分析设置'}<ChevronDown size={16} className={`transition-transform ${sourceExpanded ? 'rotate-180' : ''}`} /></button></div></div>
-      {pendingAnalysis && <div role="alertdialog" aria-modal="false" aria-labelledby="batch-regenerate-title" aria-describedby="batch-regenerate-description" className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3" onKeyDown={e => { if (e.key === 'Escape') setPendingAnalysis(null); }}>
-        <h4 id="batch-regenerate-title" className="text-sm font-semibold text-slate-800">重新生成需求表？</h4>
-        <p id="batch-regenerate-description" className="text-xs leading-relaxed text-slate-600">重新生成会替换当前需求表，已经搜索或生成的音效（包含已确认版本和剪辑）将丢失，无法恢复。请先下载需要保留的音效。{file ? '将重新分析当前上传素材。' : '将重新分析当前填写的音效需求。'}新需求表生成失败时，当前需求表和音效会保留。</p>
-        <PointCostHint kind="token" /><p className="text-[11px] text-amber-700">视频和复杂表格可能分多次分析，按实际模型调用累计结算。</p>
-        <div className="flex flex-wrap justify-end gap-2"><button type="button" autoFocus className={buttonClass} onClick={() => setPendingAnalysis(null)}>取消</button><button type="button" className={`${buttonClass} !border-amber-600 !bg-amber-600 !text-white`} disabled={locked || queueing || zipping} onClick={() => void analyze(pendingAnalysis.regenerate)}>确认重新生成</button></div>
-      </div>}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-sm font-bold text-slate-800"><FileUp size={18} className="text-emerald-600" />素材与需求分析</h3>
+        <div className="flex flex-wrap items-center gap-3">
+          {!!rows.length && <button type="button" className={buttonClass} disabled={locked || zipping || (!file && !instructions.trim())} aria-describedby="batch-sfx-analysis-reset" onClick={() => void analyze()}><RotateCcw size={14} />重新生成需求表</button>}
+          <button type="button" className={`${buttonClass} hover:!border-red-300 hover:!text-red-600`} disabled={locked || queueing || zipping || (!rows.length && !file && !videoAsset && !instructions.trim())} onClick={() => setShowClearConfirm(true)}>{clearing ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}{clearing ? '正在清空…' : '清空工作区'}</button>
+          <button type="button" className="flex items-center gap-2 text-xs text-slate-500" aria-expanded={sourceExpanded} aria-controls="batch-sfx-source" onClick={() => setSourceExpanded(current => !current)}>{sourceExpanded ? '收起分析设置' : '展开分析设置'}<ChevronDown size={16} className={`transition-transform ${sourceExpanded ? 'rotate-180' : ''}`} /></button>
+        </div>
+      </div>
+      {!!rows.length && <p id="batch-sfx-analysis-reset" className="text-xs text-slate-500">开启新一轮分析会立即清空当前需求和试听音效，需要保留的内容请先下载。</p>}
       {showClearConfirm && <div role="alertdialog" aria-modal="false" aria-labelledby="batch-clear-title" aria-describedby="batch-clear-description" className="rounded-xl border border-red-200 bg-red-50 p-4 space-y-3" onKeyDown={e => { if (e.key === 'Escape' && !clearing) setShowClearConfirm(false); }}>
         <h4 id="batch-clear-title" className="text-sm font-semibold text-slate-800">清空当前工作区？</h4>
         <p id="batch-clear-description" className="text-xs leading-relaxed text-slate-600">将移除上传素材、全部音效需求、视频范围和已制作音效，并清除本地保存。清空后无法恢复，请先下载需要保留的内容。</p>
@@ -421,10 +409,8 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
           if (image && !locked) { e.preventDefault(); chooseFile(image); }
         }} />
       <div className="flex flex-wrap items-center gap-3">
-        <button className={`${buttonClass} !bg-emerald-600 !text-white !border-emerald-600`} disabled={locked || (!file && !instructions.trim())} onClick={() => requestAnalysis()}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}分析并列出需求</button>
+        <button className={`${buttonClass} !bg-emerald-600 !text-white !border-emerald-600`} disabled={locked || zipping || (!file && !instructions.trim())} aria-describedby={rows.length ? 'batch-sfx-analysis-reset' : undefined} onClick={() => void analyze()}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}分析并列出需求</button>
         <PointCostHint kind="token" />
-        <label className="text-xs text-slate-600 flex items-center gap-1.5"><input type="checkbox" checked={append} disabled={locked} onChange={e => setAppend(e.target.checked)} />追加到现有列表</label>
-        {!append && !!rows.length && <span className="text-xs text-amber-700">分析成功后将替换当前列表及其音频</span>}
       </div>
       <p className="text-[11px] text-slate-500">关键词用中文填写，搜索或生成时自动提炼为1～2个英文词。视频仅识别新触发的动作/动效，同次动画合并，常驻背景与循环装饰不列需求；范围可手动校准。分析及关键词 AI 转换按实际 Token 计费；联网搜索整批成功共1积分，全部未找到不扣搜索积分，再次搜索算新一批；AI生成每条1版、2积分/秒。</p>
       </div>
