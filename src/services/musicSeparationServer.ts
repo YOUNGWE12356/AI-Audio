@@ -99,6 +99,7 @@ type MusicSeparationJob = {
   sampleRate?: number;
   stems: MusicStem[];
   zipUrl?: string;
+  storageStatus?: 'temporary';
 };
 
 type PersistedMusicSeparationJob = Omit<MusicSeparationJob, 'childProcess'> & {
@@ -474,6 +475,7 @@ export function createMusicSeparationRouter({
         duration: raw.duration === undefined ? undefined : asFiniteNumber(raw.duration),
         sampleRate: raw.sampleRate === undefined ? undefined : asFiniteNumber(raw.sampleRate, 44_100),
         stems,
+        storageStatus: raw.storageStatus === 'temporary' ? 'temporary' : undefined,
         zipUrl: status === 'completed' ? (isCdnUrl(raw.zipUrl) ? String(raw.zipUrl) : `/api/audio/music-separation/jobs/${id}/download`) : undefined,
       };
       jobs.set(jobKey(id), job);
@@ -517,6 +519,7 @@ export function createMusicSeparationRouter({
     sampleRate: job.sampleRate,
     stems: job.stems,
     zipUrl: job.zipUrl,
+    storageStatus: job.storageStatus,
     error: job.error,
     canCancel: !TERMINAL_STATUSES.has(job.status),
   });
@@ -664,10 +667,20 @@ export function createMusicSeparationRouter({
       peakDb: null,
       waveform: readWaveformPeaks(instrumentalPath, waveInfo),
     };
+    // The normal job archives both tracks after packaging. Existing completed jobs can also
+    // make a new accompaniment through the recovery endpoint.
+    const storage = getMediaStorage();
+    let storageStatus = job.storageStatus;
+    if (storage && job.status === 'completed') {
+      const delivery = await storage.publishForDelivery(job.owner, completedStem.audioUrl);
+      completedStem.audioUrl = delivery.url;
+      if (delivery.temporary) storageStatus = 'temporary';
+    }
     updateJob(job, {
       mode: 'vocals',
       message: job.status === 'completed' ? '本地人声分离完成' : '正在整理人声与伴奏',
       stems: [vocal, completedStem],
+      storageStatus,
     });
     return job;
   };
@@ -847,9 +860,16 @@ export function createMusicSeparationRouter({
       await generateZip(job, zipPath);
       const mediaStorage = getMediaStorage();
       let zipUrl = `/api/audio/music-separation/jobs/${job.id}/download`;
+      let temporary = false;
       if (mediaStorage) {
-        for (const stem of job.stems) stem.audioUrl = await mediaStorage.publish(job.owner, stem.audioUrl);
-        zipUrl = await mediaStorage.publish(job.owner, `/uploads/${path.basename(job.directoryPath)}/${path.basename(zipPath)}`);
+        for (const stem of job.stems) {
+          const delivery = await mediaStorage.publishForDelivery(job.owner, stem.audioUrl);
+          stem.audioUrl = delivery.url;
+          temporary ||= delivery.temporary === true;
+        }
+        const zip = await mediaStorage.publishForDelivery(job.owner, `/uploads/${path.basename(job.directoryPath)}/${path.basename(zipPath)}`);
+        temporary ||= zip.temporary === true;
+        if (!zip.temporary) zipUrl = zip.url;
       }
       if (job.cancelRequested) throw Object.assign(new Error('任务已取消。'), { code: 'JOB_CANCELLED' });
       await fs.promises.unlink(normalizedInputPath).catch(() => undefined);
@@ -859,6 +879,7 @@ export function createMusicSeparationRouter({
         progress: 100,
         message: job.mode === 'vocals' ? '本地人声分离完成' : `高质量分轨完成，共生成 ${stems.length} 条有效轨道`,
         zipUrl,
+        storageStatus: temporary ? 'temporary' : undefined,
       });
     } catch (error) {
       const isCancelled = job.cancelRequested || (error as { code?: string })?.code === 'JOB_CANCELLED';

@@ -3,7 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type express from 'express';
-import { downloadCdnFile, isCdnUrl, readCdnConfig, uploadCdnFile } from './cdnStorage';
+import { downloadCdnFile, isCdnUploadFailure, isCdnUrl, readCdnConfig, uploadCdnFile } from './cdnStorage';
+import { logSafeError } from './serverSecurity';
+
+export function rememberTemporaryMedia(value: unknown, urls: Set<string>) {
+  if (typeof value === 'string' && value.startsWith('/uploads/')) urls.add(value);
+  else if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) rememberTemporaryMedia(child, urls);
+  }
+}
 
 type Entry = { url: string; size: number; mtimeMs: number };
 type Manifest = Record<string, Entry>;
@@ -76,6 +84,16 @@ export class MediaStorage {
     }
     return pending;
   }
+  async publishForDelivery(owner: string, url: string): Promise<{ url: string; temporary?: true }> {
+    try {
+      return { url: await this.publish(owner, url) };
+    } catch (error) {
+      if (!isCdnUploadFailure(error)) throw error;
+      logSafeError('media.cdn.publish.failed', error);
+      // Delivery can use the existing authenticated file while CDN archival is unavailable.
+      return { url, temporary: true };
+    }
+  }
   async materialize(owner: string, url: string) {
     const relative = this.relative(owner, url);
     if (!relative) throw Object.assign(new Error('文件不存在或无权访问。'), { status: 404 });
@@ -111,11 +129,26 @@ export class MediaStorage {
     this.remember(owner, relative, { url, size: stat.size, mtimeMs: stat.mtimeMs });
     return file;
   }
-  async publishValue(owner: string, value: any): Promise<any> {
-    if (typeof value === 'string') return value.startsWith('/uploads/') ? this.publish(owner, value) : value;
-    if (Array.isArray(value)) return Promise.all(value.map(item => this.publishValue(owner, item)));
-    if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, item]) => [key, await this.publishValue(owner, item)])));
+  async publishValue(owner: string, body: any) {
+    const deliveries = new Map<string, ReturnType<MediaStorage['publishForDelivery']>>();
+    let temporary = false;
+    const visit = async (value: any): Promise<any> => {
+      if (typeof value === 'string' && value.startsWith('/uploads/')) {
+        let delivery = deliveries.get(value);
+        if (!delivery) {
+          delivery = this.publishForDelivery(owner, value);
+          deliveries.set(value, delivery);
+        }
+        const output = await delivery;
+        if (output.temporary) temporary = true;
+        return output.url;
+      }
+      if (Array.isArray(value)) return Promise.all(value.map(visit));
+      if (!value || typeof value !== 'object') return value;
+      return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, item]) => [key, await visit(item)])));
+    };
+    const result = await visit(body);
+    return { body: result, temporary };
   }
   async prepareValue(owner: string, value: any, field = ''): Promise<any> {
     if (typeof value === 'string') {
@@ -149,9 +182,19 @@ export class MediaStorage {
   middleware(owner: () => string): express.RequestHandler {
     return (req, res, next) => {
       const id = owner(), json = res.json.bind(res);
+      // These routes already manage publication and the lifetime of their own assets.
+      const managesOwnOutput = /^\/(?:mcp|api\/(?:mcp|ai\/assistant|audio\/music-separation))(?:\/|$)/.test(req.path);
       res.json = ((body: any) => {
-        if (res.statusCode >= 400) return json(body);
-        void this.publishValue(id, body).then(result => json(result), error => {
+        if (res.statusCode >= 400 || managesOwnOutput) return json(body);
+        void this.publishValue(id, body).then(result => {
+          if (result.temporary) {
+            res.setHeader('X-Audio-Storage-Status', 'unarchived');
+            if (result.body && typeof result.body === 'object' && !Array.isArray(result.body)) {
+              return json({ ...result.body, storageStatus: 'temporary' });
+            }
+          }
+          return json(result.body);
+        }, error => {
           console.error(JSON.stringify({ event: 'media.cdn.publish.failed', code: error.code, requestId: res.getHeader('X-Request-Id') }));
           res.status(error.status || 502); json({ error: 'CDN 文件保存失败，请重试。', code: error.code || 'CDN_UPLOAD_FAILED' });
         });

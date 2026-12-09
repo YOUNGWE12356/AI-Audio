@@ -10,7 +10,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { currentUploadDirectory, currentUserId, resolvePrivateDownload, privateDownload } from './serverSecurity';
-import { getMediaStorage } from './mediaStorage';
+import { getMediaStorage, rememberTemporaryMedia } from './mediaStorage';
 import { isCdnUrl } from './cdnStorage';
 import { createMcpAudioTools } from './mcpAudioTools';
 import { isMcpApiAllowed, type createMcpAccess } from './mcpAccess';
@@ -31,8 +31,7 @@ const validId = (id: string) => /^[a-f0-9-]{36}$/i.test(id);
 const mimeFor = (name: string) => ({ '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.aif': 'audio/aiff', '.aiff': 'audio/aiff', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.json': 'application/json', '.zip': 'application/zip', '.mid': 'audio/midi' }[path.extname(name).toLowerCase()] || 'text/plain');
 const allowedName = (name: string) => /\.(?:wav|mp3|m4a|aac|ogg|opus|flac|aiff?|mp4|m4v|mov|mkv|webm|png|jpe?g|webp|txt|md|csv|tsv|json|docx|xlsx|zip|mid)$/i.test(name);
 const MAX_FILE = 100 * 1024 * 1024;
-const SPEECH_ENDPOINT = '/api/ai/elevenlabs/voice';
-const TEMPORARY_AUDIO_NOTICE = '音频已生成，尚未归档到 CDN。请使用下载链接及时保存。';
+const TEMPORARY_MEDIA_NOTICE = '文件已保存在服务端，尚未归档到 CDN。请使用下载链接及时保存。';
 const errorText = (error: unknown) => {
   if (String((error as { code?: unknown })?.code || '').startsWith('ELEVENLABS_')) return audioFailureMessage(error, '音效生成失败，请稍后重试。');
   if (/^E[A-Z_]+$/.test(String((error as NodeJS.ErrnoException)?.code || ''))) return '文件读取或保存失败，请重试；已有文件保留。';
@@ -77,6 +76,7 @@ export function createAudioMcp(options: Options) {
     const owner = currentUserId(), directory = currentUploadDirectory(), assets = ownerAssets(owner);
     const localOrigin = `http://127.0.0.1:${req.socket.localPort}`;
     const headers = { authorization: req.get('authorization')!, origin: options.origin };
+    const temporaryUrls = new Set<string>();
     const persist = () => writeJson(path.join(ownerDir(owner), 'assets.json'), assets);
     const filePath = (a: AssistantAsset) => {
       const storage = getMediaStorage();
@@ -127,10 +127,11 @@ export function createAudioMcp(options: Options) {
       if (!disk) throw new Error('文件已失效，请重新上传文件。');
       const stat = fs.statSync(disk);
       if (!stat.size || stat.size > MAX_FILE) throw new Error('产物为空或超过100MB，请拆分处理。');
+      temporary ||= temporaryUrls.has(url);
       if (!/^mcp_[a-f0-9-]{36}\./i.test(path.basename(disk))) {
         // Web searches clear their temporary previews on the next search. Keep
         // an independent private copy so a captured MCP asset stays usable.
-        const copied = await save(await fs.promises.readFile(disk), name, mimeFor(name), generated);
+        const copied = await save(await fs.promises.readFile(disk), name, mimeFor(name), generated, temporary);
         try {
           const source = JSON.parse(fs.readFileSync(`${disk}.source.json`, 'utf8'));
           copied.metadata = Object.fromEntries(['source', 'sourceUrl', 'title', 'querySource', 'capturedAt'].filter(key => typeof source[key] === 'string').map(key => [key, source[key]]));
@@ -139,11 +140,12 @@ export function createAudioMcp(options: Options) {
         return copied;
       }
       const existing = assets.find(a => a.url === url);
-      const isTemporary = temporary || existing?.storageStatus === 'temporary';
-      const storedUrl = storage && !isTemporary ? await storage.publish(owner, url) : url;
-      const value: AssistantAsset = { id: existing?.id || randomUUID(), name: safeAgentName(name), url: storedUrl, mimeType: mimeFor(name), size: stat.size,
+      const delivery = temporary || existing?.storageStatus === 'temporary'
+        ? { url, temporary: true }
+        : await storage?.publishForDelivery(owner, url) ?? { url };
+      const value: AssistantAsset = { id: existing?.id || randomUUID(), name: safeAgentName(name), url: delivery.url, mimeType: mimeFor(name), size: stat.size,
         generated, duration: existing?.duration ?? (/^(?:audio|video)\//.test(mimeFor(name)) ? await probeDuration(options.ffmpeg, disk, signal) : undefined),
-        ...(isTemporary ? { storageStatus: 'temporary' } : {}) };
+        ...(delivery.temporary ? { storageStatus: 'temporary' } : {}) };
       if (existing) Object.assign(existing, value); else assets.push(value);
       persist(); return value;
     };
@@ -185,6 +187,7 @@ export function createAudioMcp(options: Options) {
           throw Object.assign(new Error(audioFailureMessage(details,
             requestLimitMessage(details.code, `${result.error || '调用失败'} (${response.status})`))), details, { retryAfterMs });
         }
+        if (response.headers.get('X-Audio-Storage-Status') === 'unarchived') rememberTemporaryMedia(result, temporaryUrls);
         return result;
       }
       if (!response.ok) throw Object.assign(new Error(`调用失败 (${response.status})`), { status: response.status });
@@ -192,14 +195,12 @@ export function createAudioMcp(options: Options) {
       const outputName = `生成结果${extension}`;
       const storage = getMediaStorage();
       const archiveUrl = response.headers.get('X-Audio-CDN-URL');
-      if (endpoint === SPEECH_ENDPOINT && storage && archiveUrl && isCdnUrl(archiveUrl) && storage.relative(owner, archiveUrl)) {
+      if (storage && archiveUrl && isCdnUrl(archiveUrl) && storage.relative(owner, archiveUrl)) {
         await response.body?.cancel();
         const output = await register(archiveUrl, outputName);
         return { audioUrl: output.url, asset: output };
       }
-      // The speech route has already attempted CDN archival. Keep the returned bytes
-      // in the account's existing private upload directory when that attempt failed.
-      const temporary = endpoint === SPEECH_ENDPOINT && response.headers.get('X-Audio-Storage-Status') === 'unarchived';
+      const temporary = response.headers.get('X-Audio-Storage-Status') === 'unarchived';
       const output = await save(Buffer.from(await response.arrayBuffer()), outputName, mime, true, temporary);
       return { audioUrl: output.url, asset: output };
     };
@@ -222,11 +223,14 @@ export function createAudioMcp(options: Options) {
       result.downloadUrl = `${options.origin}/api/mcp/files/${value.id}`;
       if (value.storageStatus === 'temporary') {
         result.url = result.downloadUrl;
-        result.storageNotice = TEMPORARY_AUDIO_NOTICE;
+        result.storageNotice = TEMPORARY_MEDIA_NOTICE;
       }
     }
-    if (value.asset?.storageStatus === 'temporary' && value.audioUrl === value.asset.url) {
-      result.audioUrl = result.asset.downloadUrl;
+    const assets = [value.asset, ...(Array.isArray(value.assets) ? value.assets : [])];
+    const decoratedAssets = [result.asset, ...(Array.isArray(result.assets) ? result.assets : [])];
+    for (const field of ['url', 'audioUrl', 'videoUrl', 'midiUrl', 'zipUrl', 'downloadUrl']) {
+      const index = assets.findIndex(asset => asset?.storageStatus === 'temporary' && asset.url === value[field]);
+      if (index >= 0) result[field] = decoratedAssets[index].downloadUrl;
     }
     return result;
   };
@@ -348,6 +352,7 @@ export function createAudioMcp(options: Options) {
     const asset = ownerAssets(currentUserId()).find(a => a.id === req.params.id);
     if (!asset) return res.status(404).json({ error: '文件不存在或无权访问。' });
     if (isCdnUrl(asset.url)) return res.redirect(302, asset.url);
+    res.setHeader('Cache-Control', 'private, no-store');
     return privateDownload(currentUploadDirectory(), decodeURIComponent(asset.url.slice('/uploads/'.length)), res, next, asset.name);
   });
   return router;

@@ -1,5 +1,5 @@
 import { uploadDirectory, type UploadDirectory } from './serverSecurity';
-import { getMediaStorage } from './mediaStorage';
+import { getMediaStorage, rememberTemporaryMedia } from './mediaStorage';
 import { isCdnUrl } from './cdnStorage';
 import express from 'express';
 import multer from 'multer';
@@ -160,7 +160,8 @@ export function createAssistantAgentRouter(options: Options) {
       }
       return resolveAssistantUpload(uploadDirectory(options.uploadsDir), a.url);
     };
-    const register = async (url: string, name: string, generated = false): Promise<AssistantAsset> => {
+    const temporaryUrls = new Set<string>();
+    const register = async (url: string, name: string, generated = false, temporary = false): Promise<AssistantAsset> => {
       const storage = getMediaStorage();
       if (storage && isCdnUrl(url)) {
         const disk = await storage.importUrl(state.owner, url);
@@ -178,26 +179,30 @@ export function createAssistantAgentRouter(options: Options) {
         if (!response.ok) throw new Error(`读取产物失败 (${response.status})`);
         return save(Buffer.from(await response.arrayBuffer()), name, response.headers.get('content-type') || undefined, generated);
       }
+      temporary ||= temporaryUrls.has(url);
       const diskPath = resolveAssistantUpload(uploadDirectory(options.uploadsDir), url);
       if (path.dirname(diskPath) !== path.resolve(uploadDirectory(options.uploadsDir))) {
-        return save(await fs.promises.readFile(diskPath), name, mimeFor(name), generated);
+        return save(await fs.promises.readFile(diskPath), name, mimeFor(name), generated, temporary);
       }
       const stat = await fs.promises.stat(diskPath);
       if (!stat.isFile() || !stat.size) throw new Error(`产物为空：${name}`);
       const existing = state.job.assets.find(item => item.url === url);
-      const storedUrl = storage ? await storage.publish(state.owner, url) : url;
-      const item: AssistantAsset = { id: existing?.id || randomUUID(), name: safeAgentName(name), url: storedUrl, mimeType: mimeFor(name), size: stat.size,
-        duration: await options.duration(diskPath).catch(() => undefined), generated };
+      const delivery = temporary || existing?.storageStatus === 'temporary'
+        ? { url, temporary: true }
+        : await storage?.publishForDelivery(state.owner, url) ?? { url };
+      const item: AssistantAsset = { id: existing?.id || randomUUID(), name: safeAgentName(name), url: delivery.url, mimeType: mimeFor(name), size: stat.size,
+        duration: await options.duration(diskPath).catch(() => undefined), generated,
+        ...(delivery.temporary ? { storageStatus: 'temporary' } : {}) };
       if (existing) Object.assign(existing, item); else state.job.assets.push(item);
       persist(state);
       return item;
     };
-    const save = async (data: Buffer, name: string, mimeType?: string, generated = true): Promise<AssistantAsset> => {
+    const save = async (data: Buffer, name: string, mimeType?: string, generated = true, temporary = false): Promise<AssistantAsset> => {
       const filename = `assistant_${randomUUID()}${path.extname(safeAgentName(name))}`;
       const url = `/uploads/${filename}`;
       await fs.promises.writeFile(resolveAssistantUpload(uploadDirectory(options.uploadsDir), url), data);
       if (!data.length) return { id: randomUUID(), name: safeAgentName(name), url, mimeType: mimeType || mimeFor(name), size: 0, generated };
-      const result = await register(url, name, generated);
+      const result = await register(url, name, generated, temporary);
       if (mimeType) result.mimeType = mimeType;
       return result;
     };
@@ -223,11 +228,20 @@ export function createAssistantAgentRouter(options: Options) {
       if (type.includes('json')) {
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || `工具调用失败 (${response.status})`);
+        if (response.headers.get('X-Audio-Storage-Status') === 'unarchived') rememberTemporaryMedia(result, temporaryUrls);
         return result;
       }
       if (!response.ok) throw new Error(`工具调用失败 (${response.status})`);
       const ext = type.includes('wav') ? '.wav' : type.includes('ogg') ? '.ogg' : type.includes('zip') ? '.zip' : '.mp3';
-      const result = await save(Buffer.from(await response.arrayBuffer()), `生成结果${ext}`, type);
+      const storage = getMediaStorage();
+      const archiveUrl = response.headers.get('X-Audio-CDN-URL');
+      if (storage && archiveUrl && isCdnUrl(archiveUrl) && storage.relative(state.owner, archiveUrl)) {
+        await response.body?.cancel();
+        const asset = await register(archiveUrl, `生成结果${ext}`);
+        return { audioUrl: asset.url, asset };
+      }
+      const temporary = response.headers.get('X-Audio-Storage-Status') === 'unarchived';
+      const result = await save(Buffer.from(await response.arrayBuffer()), `生成结果${ext}`, type, true, temporary);
       return { audioUrl: result.url, asset: result };
     };
     const context: AgentToolContext = {
@@ -461,9 +475,10 @@ export function createAssistantAgentRouter(options: Options) {
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
         const localUrl = `/uploads/${f.filename}`;
-        const url = getMediaStorage() ? await getMediaStorage()!.publish(owner, localUrl) : localUrl;
-        assets.push({ id: randomUUID(), name: safeAgentName(names[i] || f.originalname), url, mimeType: f.mimetype || mimeFor(f.originalname), size: f.size,
-          duration: await options.duration(f.path).catch(() => undefined) });
+        const delivery = await getMediaStorage()?.publishForDelivery(owner, localUrl) ?? { url: localUrl };
+        assets.push({ id: randomUUID(), name: safeAgentName(names[i] || f.originalname), url: delivery.url, mimeType: f.mimetype || mimeFor(f.originalname), size: f.size,
+          duration: await options.duration(f.path).catch(() => undefined),
+          ...(delivery.temporary ? { storageStatus: 'temporary' } : {}) });
       }
       // A new instruction can reuse only files belonging to the same owner's previous job.
       let previousInput: AssistantModelItem[] = [];

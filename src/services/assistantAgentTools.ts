@@ -84,11 +84,14 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
   };
   const ingest = async (result: any, name: string, keys = ['audioUrl', 'videoUrl', 'midiUrl', 'zipUrl']) => {
     const assets: AssistantAsset[] = [];
+    const output = { ...result };
     for (const key of keys) if (typeof result[key] === 'string') {
       const extension = path.extname(result[key].split('?')[0]) || (key === 'zipUrl' ? '.zip' : '.wav');
-      assets.push(await c.register(result[key], `${path.parse(safeAgentName(name)).name}${extension}`, true));
+      const asset = await c.register(result[key], `${path.parse(safeAgentName(name)).name}${extension}`, true);
+      if (asset.storageStatus === 'temporary') output[key] = asset.url;
+      assets.push(asset);
     }
-    return { ...result, assets };
+    return { ...output, assets };
   };
 
   if (c.workspace) {

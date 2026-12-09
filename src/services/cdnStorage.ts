@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
+export const isCdnUploadFailure = (error: unknown) => (error as { code?: string } | undefined)?.code === 'CDN_UPLOAD_FAILED';
+
 export type CdnConfig = { accessKey: string; secretKey: string; bucket: string; domain: string };
 export function readCdnConfig(env: NodeJS.ProcessEnv = process.env): CdnConfig {
   const config = { accessKey: env.QINIU_ACCESS_KEY?.trim(), secretKey: env.QINIU_SECRET_KEY?.trim(),
