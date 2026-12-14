@@ -1007,7 +1007,7 @@ export default function App() {
     }
 
     if (files.some(item => isPdfFile(item.file))) {
-      setError('暂不支持 PDF 分析，请上传图片或视频。');
+      setError('暂不支持 PDF 分析，请上传图片、视频或音频。');
       return;
     }
 
@@ -1072,6 +1072,7 @@ export default function App() {
           }
 
           prepared.push(...await prepareFilesForAnalysis([item.file], {
+            includeAudioPreview: true,
             signal: controller.signal,
             onProgress: (message) => setAnalysisStage(`${message}（${prefix}）`),
           }));
@@ -1152,6 +1153,7 @@ export default function App() {
             fileData = hasLargeVideo
               ? await prepareFilesWithServerVideoKeyframes('视频超过 50MB，正在使用服务器轻量关键帧分析')
               : await prepareFilesForAnalysis(files.map(item => item.file), {
+                  includeAudioPreview: true,
                   signal: controller.signal,
                   onProgress: setAnalysisStage,
                 });

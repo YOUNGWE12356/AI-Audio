@@ -89,7 +89,7 @@ export async function produceMcpSoundEffect(c: AgentToolContext, input: SfxProdu
     if (intent.clarification) return clarification(intent.clarification);
     searchQuery = intent.searchQuery;
     const searchBatchId = input.searchBatchId;
-    const result = await request('/api/ai/sfx-batch/search', { query: searchQuery, alternateQuery: intent.alternateQuery,
+    const result = await request('/api/ai/sfx-batch/search', { query: searchQuery, description: input.description || input.keywords, alternateQuery: intent.alternateQuery,
       searchBatchId, searchBatchItemId: input.searchBatchItemId });
     searchQuery = result.usedQuery || searchQuery;
     attemptedQueries = result.attemptedQueries || (searchQuery ? [searchQuery] : undefined);
@@ -99,7 +99,7 @@ export async function produceMcpSoundEffect(c: AgentToolContext, input: SfxProdu
     }
     // This is metadata matching, not a claim that we listened to the sound.
     const matches = createOnlineSfxRelevanceMatcher(searchQuery || '');
-    const items = mode === 'search' ? result.items : result.items.filter((item: any) => !item.title || !searchQuery || matches(item.title) > 0);
+    const items = mode === 'search' ? result.items : result.items.filter((item: any) => item.matchScore !== undefined || !item.title || !searchQuery || matches(item.title) > 0);
     if (!items.length) {
       if (mode === 'auto') throw Object.assign(new Error('未搜索到与需求匹配的音效。'), { code: 'SFX_NO_MATCHES' });
       return { method: 'search' as const, requestedMode: mode, status: 'no_matches' as const,
@@ -123,7 +123,7 @@ export async function produceMcpSoundEffect(c: AgentToolContext, input: SfxProdu
     }
     if (candidates.some(v => v.asset)) return { method: 'search' as const, requestedMode: mode, status: 'completed' as const,
       fallback: false, searchQuery, attemptedQueries, searchBatchId, soundDetails: intent.soundDetails,
-      matchBasis: 'title_metadata_and_preview_duration',
+      matchBasis: candidates.some(item => item.matchScore !== undefined) ? 'audio_then_metadata' : 'title_metadata_and_preview_duration',
       candidates: rankMcpSfxCandidates(candidates, searchQuery || '', intent.generationPrompt, input.duration ?? intent.suggestedDuration),
       nextAction: '搜索文件可直接用于制作，保留来源；如试听后内容不合适，用mode=generate生成本次需求，不以之前任务的失败跳过生成。' };
     throw blockingError || lastError || Object.assign(new Error('候选音效均无法读取。'), { code: 'SFX_CAPTURE_FAILED' });

@@ -8088,7 +8088,7 @@ export default function VideoSoundtrack({ active, assistantVideoRequest = null, 
             </div>
 
             <div className="flex shrink-0 flex-nowrap items-center justify-end gap-2">
-              {!isAnalyzing && <PointCostHint kind="token" className="text-amber-300" />}
+              {!isAnalyzing && <PointCostHint kind="token-audio" className="text-amber-300" />}
               <button
                 id="btn-ai-analyze"
                 disabled={isBatchGenerating}
@@ -8855,7 +8855,7 @@ export default function VideoSoundtrack({ active, assistantVideoRequest = null, 
                           onClick={() => void handleAnalyzeTrack('bgm')}
                           disabled={isAnalyzing}
                           aria-label="重新分析配乐轨"
-                          title="仅根据视频画面重新规划配乐，保留其他轨道，不分析原音乐"
+                          title="结合视频画面和可用原声重新规划配乐，保留其他轨道"
                           className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[10px] font-bold text-emerald-200 transition-colors hover:bg-emerald-500/20 hover:text-white disabled:cursor-wait disabled:opacity-60"
                         >
                           {analyzingTrackId === 'bgm' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
@@ -8960,7 +8960,7 @@ export default function VideoSoundtrack({ active, assistantVideoRequest = null, 
                           onClick={() => void handleAnalyzeTrack('sfx')}
                           disabled={isAnalyzing}
                           aria-label="重新分析音效轨"
-                          title="仅根据视频画面重新规划音效，保留其他轨道，不分析原声"
+                          title="结合视频画面和可用原声重新规划音效，保留其他轨道"
                           className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[10px] font-bold text-sky-200 transition-colors hover:bg-sky-500/20 hover:text-white disabled:cursor-wait disabled:opacity-60"
                         >
                           {analyzingTrackId === 'sfx' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}

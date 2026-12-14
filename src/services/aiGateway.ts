@@ -26,8 +26,9 @@ type ResponseBody = {
   usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number; output_tokens_details?: { reasoning_tokens?: number } };
   output?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
 };
-type InputPart = { type: 'input_text'; text: string } | { type: 'input_image'; image_url: string };
-type CompatibleInput = { hasImage: boolean; input: string | Array<{ role: 'user'; content: InputPart[] }> };
+type InputPart = { type: 'input_text'; text: string } | { type: 'input_image'; image_url: string }
+  | { type: 'input_audio'; audio_url: string };
+
 export type AiContentRequest = { contents: unknown; config?: Record<string, any>; model?: string; timeoutMs?: number; signal?: AbortSignal };
 export type AiContentResponse = { text: string; modelVersion: string };
 
@@ -64,6 +65,11 @@ const getGateway = (): Gateway | null => {
 };
 
 export const isGptTextConfigured = () => Boolean(getGateway());
+// Only enable the Responses audio_url contract on the verified route.
+export const supportsDesignAudio = () => {
+  const gateway = getGateway();
+  return gateway?.provider === 'tokenhub' && gateway.model === 'ark/gpt-6.3-astra';
+};
 export type AssistantModelItem = Record<string, any>;
 
 const extractText = (response: ResponseBody) => {
@@ -73,13 +79,13 @@ const extractText = (response: ResponseBody) => {
     .map(item => item.text!.trim()).filter(Boolean).join('\n');
 };
 
-const trackUsage = (result: ResponseBody, gateway: Gateway, success = true) => {
+const trackUsage = (result: ResponseBody, gateway: Gateway, success = true, audio = false) => {
   const inputTokens = toUsageNumber(result.usage?.input_tokens);
   const outputTokens = toUsageNumber(result.usage?.output_tokens);
   const reasoningTokens = toUsageNumber(result.usage?.output_tokens_details?.reasoning_tokens);
   recordAiUsage({ provider: 'gpt', model: result.model || gateway.model, inputTokens, outputTokens,
     reasoningTokens, totalTokens: toUsageNumber(result.usage?.total_tokens) || inputTokens + outputTokens,
-    credits: 0, companyPoints: success ? estimateGptTokenCompanyPoints({ inputTokens, outputTokens }) : 0,
+    credits: 0, companyPoints: success ? estimateGptTokenCompanyPoints({ inputTokens, outputTokens, mode: audio ? 'audio' : 'text' }) : 0,
     outcome: success ? 'success' : 'failed',
     pricingVersion: GPT_COMPANY_POINT_PRICING_VERSION,
     billingQuantity: inputTokens + outputTokens, billingUnit: 'token' });
@@ -93,7 +99,7 @@ const requestGateway = async (gateway: Gateway, body: Record<string, unknown>, t
   });
   const result = await response.json().catch(() => ({})) as ResponseBody;
   if (!response.ok || result.status === 'incomplete') {
-    if (result.usage) trackUsage(result, gateway, false);
+    if (result.usage) trackUsage(result, gateway, false, body.store === false && Array.isArray(body.input) && body.input.some(row => Array.isArray(row.content) && row.content.some((part: any) => part.type === 'input_audio')));
     if (!response.ok) throw Object.assign(new Error(result.error?.message || `AI gateway request failed (${response.status})`), { status: response.status });
     throw new Error('模型输出未完成，请缩小任务范围后重试。');
   }
@@ -140,6 +146,11 @@ const collectContent = (value: unknown, parts: InputPart[]): boolean => {
   if (!value || typeof value !== 'object') return false;
   const part = value as Record<string, unknown>;
   const inlineData = (part.inlineData || part.inline_data) as Record<string, unknown> | undefined;
+  if (typeof part.designAudioWav === 'string') {
+    if (!supportsDesignAudio()) throw audioUnderstandingUnavailableError();
+    parts.push({ type: 'input_audio', audio_url: 'data:audio/wav;base64,' + part.designAudioWav });
+    return true;
+  }
   if (inlineData) {
     const data = typeof inlineData.data === 'string' ? inlineData.data : '';
     const mimeType = typeof inlineData.mimeType === 'string' ? inlineData.mimeType
@@ -178,10 +189,11 @@ export const generateAiContent = async (request: AiContentRequest): Promise<AiCo
   const textParts = parts.filter((part): part is { type: 'input_text'; text: string } => part.type === 'input_text');
   if (textParts.length === 0) throw unsupportedMediaError();
   const hasImage = parts.some(part => part.type === 'input_image');
-  const input: CompatibleInput = { hasImage, input: hasImage ? [{ role: 'user', content: parts }] : textParts.map(part => part.text.trim()).join('\n\n') };
+  const hasAudioPreview = parts.some(part => part.type === 'input_audio');
+  const input = hasImage || hasAudioPreview ? [{ role: 'user', content: parts }] : textParts.map(part => part.text.trim()).join('\n\n');
   const config = request.config || {};
-  const body: Record<string, unknown> = { model: gateway.model, input: input.input,
-    reasoning: { effort: process.env.GPT_REASONING_EFFORT?.trim() || 'low' } };
+  const body: Record<string, unknown> = { model: gateway.model, input, ...(hasAudioPreview ? { store: false } : {}),
+    reasoning: { effort: hasAudioPreview ? 'high' : process.env.GPT_REASONING_EFFORT?.trim() || 'low' } };
   if (typeof config.maxOutputTokens === 'number') body.max_output_tokens = config.maxOutputTokens;
   if (config.responseSchema) body.text = { format: { type: 'json_schema', name: 'ai_audio_response', strict: false,
     schema: normalizeSchema(config.responseSchema) } };
@@ -202,7 +214,7 @@ export const generateAiContent = async (request: AiContentRequest): Promise<AiCo
     if (!text) throw new Error('AI gateway returned no text output.');
     if (config.responseSchema) JSON.parse(text);
     success = true;
-  } finally { usage = trackUsage(result, gateway, success); }
-  console.info(`[ai-router] ${hasImage ? 'Vision' : 'Text'} request completed with ${result.model || gateway.model} via ${gateway.provider} in ${Date.now() - startedAt}ms (${usage.inputTokens} input, ${usage.outputTokens} output, ${usage.reasoningTokens} reasoning tokens).`);
+  } finally { usage = trackUsage(result, gateway, success, hasAudioPreview); }
+  console.info(`[ai-router] ${hasAudioPreview ? 'Audio' : hasImage ? 'Vision' : 'Text'} request completed with ${result.model || gateway.model} via ${gateway.provider} in ${Date.now() - startedAt}ms (${usage.inputTokens} input, ${usage.outputTokens} output, ${usage.reasoningTokens} reasoning tokens).`);
   return { text, modelVersion: result.model || gateway.model };
 };

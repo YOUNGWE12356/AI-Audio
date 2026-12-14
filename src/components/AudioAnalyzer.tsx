@@ -225,8 +225,8 @@ export default function AudioAnalyzer({ initialFiles = [] }: AudioAnalyzerProps)
       const semantic = command.args.tool === 'semantic_audio_analysis';
       const results = await handleAnalyze({ signal, semantic, assistant: true });
       if (semantic && results.some(item => item.semanticError)) throw new Error(`GPT 解读失败，本地指标已保留：${results.find(item => item.semanticError)!.semanticError}`);
-      return { ...results[0], results, analysisBasis: 'metrics',
-        note: '使用音频分析页面实测；BPM、调性与音色倾向为信号估算，保留置信度。GPT 解读未直接听音。' };
+      return { ...results[0], results, analysisBasis: results[0].globalAnalysis?.analysisBasis || 'metrics',
+        note: '使用音频分析页面实测；BPM、调性与音色倾向为信号估算，保留置信度。是否直接听音以每条 globalAnalysis.analysisBasis 为准。' };
     },
   });
 

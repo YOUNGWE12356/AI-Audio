@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import ListeningReview from './ListeningReview';
 import React, { useEffect, useState, useRef } from 'react';
 import { 
   Upload, 
@@ -1528,6 +1529,9 @@ export default function AudioTools({ active, assistantAudioRequest = null, onAss
         </button>
       </div>
 
+      {(['factory','workstation','midi','music-separation','isolation'] as string[]).includes(activeSubTab) && <div key={activeSubTab} className="mx-4 max-h-[40vh] shrink-0 overflow-auto">
+        <ListeningReview task={activeSubTab === 'factory' ? 'compare' : activeSubTab === 'workstation' ? 'mix' : activeSubTab === 'midi' ? 'midi' : 'stems'} />
+      </div>}
       {/* Main Workspace Panel */}
       <div className={`flex-1 min-h-0 overflow-y-auto ${activeSubTab === 'workstation' ? 'p-0' : 'p-6 md:p-8'}`}>
 

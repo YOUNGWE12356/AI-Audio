@@ -154,7 +154,7 @@ export async function prepareStudioSfxIntent(
 const qualityWords = (text: string) => text.toLowerCase().match(/\b(?:soft|sharp|crisp|deep|heavy|metallic|wooden|bright|short|long|dry|slow|fast|rising|falling|cartoon|realistic|single)\b/g) || [];
 
 /** Titles are evidence for ranking. Preview duration is a soft preference. */
-export function rankMcpSfxCandidates<T extends { title?: string; asset?: { duration?: number } }>(
+export function rankMcpSfxCandidates<T extends { matchScore?: number; title?: string; asset?: { duration?: number } }>(
   candidates: T[], searchQuery: string, generationPrompt?: string, duration?: number,
 ) {
   const relevance = createOnlineSfxRelevanceMatcher(searchQuery);
@@ -168,5 +168,5 @@ export function rankMcpSfxCandidates<T extends { title?: string; asset?: { durat
   const distance = (candidate: T) => isSfxDuration(duration) && typeof candidate.asset?.duration === 'number'
     ? Math.abs(duration - candidate.asset.duration) : Infinity;
   return [...candidates].sort((a, b) => Number(!!b.asset) - Number(!!a.asset)
-    || score(b) - score(a) || (distance(a) === distance(b) ? 0 : distance(a) - distance(b)));
+    || (b.matchScore ?? -1) - (a.matchScore ?? -1) || score(b) - score(a) || (distance(a) === distance(b) ? 0 : distance(a) - distance(b)));
 }

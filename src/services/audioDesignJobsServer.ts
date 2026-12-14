@@ -1,3 +1,4 @@
+import { replaceAssistantManifest } from './assistantManifest';
 import { logEvent } from './safeLogging';
 import express from 'express';
 import fs from 'node:fs';
@@ -12,7 +13,7 @@ export function createAudioDesignJobs<Input>(options: {
   directory: string;
   identity: (req: express.Request, res: express.Response) => string;
   normalize: (body: any) => Input;
-  reserve: (req: express.Request, res: express.Response) => (() => void) | null;
+  reserve: (req: express.Request, res: express.Response, input: Input) => (() => void) | null;
   run: (req: express.Request, res: express.Response, work: () => Promise<void>) => void;
   execute: (input: Input, progress: (message: string) => void, signal: AbortSignal) => Promise<AudioDesignJob['result']>;
   timeoutMs?: number;
@@ -25,7 +26,7 @@ export function createAudioDesignJobs<Input>(options: {
   const persist = (job: StoredJob) => {
     const file = path.join(options.directory, `${job.id}.json`);
     fs.writeFileSync(`${file}.tmp`, JSON.stringify(job));
-    fs.renameSync(`${file}.tmp`, file);
+    replaceAssistantManifest(`${file}.tmp`, file);
   };
   for (const name of fs.readdirSync(options.directory)) {
     if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;
@@ -71,7 +72,7 @@ export function createAudioDesignJobs<Input>(options: {
       if (running.some(job => job.owner === owner)) return res.status(409).json({ error: '已有音频设计任务正在后台处理，请等待或取消当前任务。' });
       if (running.length >= 8 || jobs.size >= 200) return res.status(429).json({ error: '音频设计任务繁忙，请稍后重试。' });
       const input = options.normalize(body);
-      const release = options.reserve(req, res);
+      const release = options.reserve(req, res, input);
       if (!release) return;
       const job: StoredJob = { id: randomUUID(), owner, requestId, fingerprint, status: 'running',
         message: '素材校验完成，正在等待模型分析并生成设计方案。', createdAt: Date.now(), updatedAt: Date.now() };

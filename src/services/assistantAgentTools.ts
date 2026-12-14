@@ -1,3 +1,6 @@
+import { splitDesignPreview } from './listeningParts';
+import { listeningTasks } from './listeningTasks';
+import { createDesignAudioPreview } from '../utils/audioPreview';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -48,9 +51,7 @@ const finite = (value: unknown, fallback: number, min: number, max: number) => {
 export const safeAgentName = (value: string) => path.win32.basename(value).normalize('NFC')
   .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().slice(0, 180) || 'result';
 
-export function createAssistantTools(c: AgentToolContext): AgentTool[] {
-  const tools: AgentTool[] = [];
-  const extractAudioMetrics = async (asset: AssistantAsset) => {
+export const extractAudioMetrics = async (c: AgentToolContext, asset: AssistantAsset, includePreview = false) => {
     const decoded = await c.save(Buffer.alloc(0), 'metrics.f32');
     try {
       c.progress?.(`正在本地检测 ${asset.name} 的节拍、调性与频谱...`);
@@ -62,9 +63,12 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
       if (!channels[0].length) throw new Error('音频没有可分析的声音数据。');
       const buffer = { sampleRate: 22050, duration: channels[0].length / 22050, numberOfChannels: 2, length: channels[0].length, getChannelData: (index: number) => channels[index] } as AudioBuffer;
       const result = analyzeDecodedAudio(buffer, asset.name);
-      return { result, evidence: createAudioEvidence(result, Math.max(asset.duration || 0, buffer.duration)) };
+      return { result, data: includePreview ? await createDesignAudioPreview(buffer) : undefined, evidence: createAudioEvidence(result, Math.max(asset.duration || 0, buffer.duration)) };
     } finally { await fs.unlink(c.filePath(decoded)).catch(() => undefined); }
   };
+
+export function createAssistantTools(c: AgentToolContext): AgentTool[] {
+  const tools: AgentTool[] = [];
   const add = (name: string, description: string, properties: Args, required: string[], execute: AgentTool['execute']) => {
     tools.push({ name, description, parameters: object(properties, required), execute });
   };
@@ -185,17 +189,23 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
     if (!a.mimeType.startsWith('image/')) throw new Error('请选择截图。');
     return c.request('/api/ai/batch-voice-image-ocr', { image: { mimeType: a.mimeType, data: (await fs.readFile(c.filePath(a))).toString('base64'), fileName: a.name } });
   });
-  add('sound_requirements', '生成音效/配音需求表。默认通用游戏音效模板，使用直观的英文对象/动作命名（如 Sfx_Book_Drop），不添加音效库的 UCS 分类代码。可输入文字或截图，返回结构化表。',
-    { inputText: str, imageAssetId: str, templateType: choice('game_sfx_general', 'game_sfx_middleware', 'voiceover_general', 'voiceover_multilang'), projectName: str }, [], async a => {
+  add('sound_requirements', '生成音效/配音需求表。默认通用游戏音效模板，使用直观的英文对象/动作命名（如 Sfx_Book_Drop），不添加音效库的 UCS 分类代码。可输入文字、截图、音频或视频，返回结构化表。',
+    { inputText: str, imageAssetId: str, audioAssetId: str, videoAssetId: str, templateType: choice('game_sfx_general', 'game_sfx_middleware', 'voiceover_general', 'voiceover_multilang'), projectName: str }, [], async a => {
       let screenshot: any = null;
-      if (a.imageAssetId) {
+      if (a.audioAssetId) {
+        const { data, evidence } = await extractAudioMetrics(c, c.asset(a.audioAssetId), true);
+        screenshot = { mimeType: 'audio/wav', data: '', soundtrack: splitDesignPreview(data!, evidence.analyzedSeconds) };
+      } else if (a.videoAssetId) {
+        const result = await multipart('/api/ai/audio-design-video-keyframes', { assetId: a.videoAssetId, analysisMode: 'sfx-batch' }, { assetId: 'video' });
+        screenshot = { mimeType: 'video/frames', data: '', frames: result.frames };
+      } else if (a.imageAssetId) {
         const asset = c.asset(a.imageAssetId);
         if (!asset.mimeType.startsWith('image/')) throw new Error('需求表截图须为图片。');
         screenshot = { mimeType: asset.mimeType, data: (await fs.readFile(c.filePath(asset))).toString('base64') };
       }
       return c.request('/api/ai/sfx-requirements', { inputText: a.inputText || '', screenshot, templateType: a.templateType || 'game_sfx_general', projectName: a.projectName });
     });
-  add('audio_design', 'AI音频设计：分析图片/视频或文字；音频先提取本地指标，再由GPT解读并生成设计与SUNO创作建议，未直接听音。风格/配器建议不代表原音频已有内容。暂不支持PDF。',
+  add('audio_design', 'AI音频设计：分析图片/视频或文字；支持听音的模型结合参考片段（前5分钟内最多36秒）和本地指标输出分析、设计文案与SUNO建议。按 audioAnalysisSources 逐份确认，local-metrics-gpt 仅解读指标，未直接听音。暂不支持PDF。',
     { assetIds: strings, requirements: str, target: object({ game: bool, video: bool, avatar: bool, sunnyIsland: bool, gift: bool, activity: bool }), isInstrumental: bool }, ['requirements'], async a => {
       const files = [];
       for (const id of a.assetIds || []) {
@@ -206,13 +216,13 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
         } else if (asset.mimeType.startsWith('image/')) {
           files.push({ data: (await fs.readFile(c.filePath(asset))).toString('base64'), mimeType: asset.mimeType, label: asset.name });
         } else if (asset.mimeType.startsWith('audio/') || AUDIO_FILE_EXTENSION_REGEX.test(asset.name)) {
-          const { evidence } = await extractAudioMetrics(asset);
-          files.push({ mimeType: AUDIO_METRICS_MIME, audioMetrics: evidence, label: asset.name });
+          const { evidence, data } = await extractAudioMetrics(c, asset, true);
+          files.push({ mimeType: AUDIO_METRICS_MIME, data, audioMetrics: evidence, label: asset.name });
         } else throw new Error('请上传图片、视频或音频，或输入文字需求；暂不支持 PDF 分析。');
       }
       return c.request('/api/ai/audio-design', { ...a, files });
     });
-  add('analyze_video', '按视频画面分析BGM、音效、字幕时间线。须传用户完整要求。返回真实分析片段；需要逐片生成后再混音。',
+  add('analyze_video', '结合带时间戳画面和可用原声分析BGM、音效、字幕时间线。须传用户完整要求。返回真实分析片段；需要逐片生成后再混音。',
     { assetId: str, requirements: str, bgmEnabled: bool, sfxEnabled: bool, dubbingEnabled: bool }, ['assetId', 'requirements'], async a => {
       const asset = c.asset(a.assetId);
       if (!asset.mimeType.startsWith('video/')) throw new Error('请选择视频文件。');
@@ -326,18 +336,28 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
   add('analyze_music_metrics', '复用音频工具本地算法，估算BPM、调性、调式、和弦及频谱/乐器倾向，保留置信度。这是信号估算，不是AI听音风格识别，不承诺世界全部调式。',
     { assetId: str }, ['assetId'], async a => {
       const asset = c.asset(a.assetId);
-      const { result, evidence } = await extractAudioMetrics(asset);
+      const { result, evidence } = await extractAudioMetrics(c, asset);
       return { ...result, sourceDuration: evidence.sourceDuration, analyzedSeconds: evidence.analyzedSeconds,
         method: evidence.method, note: '本地信号估算，最长前300秒；可交给GPT解读参数，不能据此确认原曲风格、具体乐器或声音事件。' };
     });
-  add('semantic_audio_analysis', '先用本地工具检测真实音频指标，再调用GPT解读。返回analysisBasis=metrics，未直接听音；不能据此确认风格、具体乐器、声音事件或特殊地域调式。',
+  add('review_audio', 'GPT 原生听音。生成音乐或音效提示词、表演建议、文稿质检、混音、处理前后对比、分轨检查、MIDI 建议或音效库关键词与参考音相似候选。可选第二份为处理结果。',
+    { task: choice(...Object.keys(listeningTasks)), assetId: str, comparisonAssetId: str, context: str }, ['task', 'assetId'], async a => {
+      const files = [];
+      for (const id of [a.assetId, a.comparisonAssetId].filter(Boolean)) {
+        const { data, evidence } = await extractAudioMetrics(c, c.asset(id), true);
+        files.push({ audioMetrics: evidence, data });
+      }
+      return c.request('/api/ai/audio-analysis/review', { files, task: a.task, context: a.context });
+    });
+  add('semantic_audio_analysis', '实测音频指标并提交最多36秒原声给 GPT 深度听音。analysisBasis=audio 表示直接听音，metrics 仅指标。',
     { assetId: str }, ['assetId'], async a => {
-      const { evidence } = await extractAudioMetrics(c.asset(a.assetId));
+      const { evidence, data } = await extractAudioMetrics(c, c.asset(a.assetId), true);
       const m = evidence.metrics;
-      const result = await c.request('/api/ai/audio-analysis/metrics', { metadata: {
-        duration: m.duration, bpm: m.bpm.value, keyName: m.key.name, tempo: m.bpm,
-        key: m.key, musicalMode: m.musicalMode, chords: m.chords, audioProfile: m.audioProfile,
-      } });
+      const form = new FormData();
+      form.append('metadata', JSON.stringify({ duration: m.duration, bpm: m.bpm.value, keyName: m.key.name, tempo: m.bpm,
+        key: m.key, musicalMode: m.musicalMode, chords: m.chords, audioProfile: m.audioProfile }));
+      form.append('audio', new Blob([new Uint8Array(Buffer.from(data!, 'base64'))], { type: 'audio/wav' }), 'preview.wav');
+      const result = await c.request('/api/ai/audio-analysis/semantic', form);
       return { ...result, sourceDuration: evidence.sourceDuration, analyzedSeconds: evidence.analyzedSeconds };
     });
   const clipSchema = object({ assetId: str, name: str, trackType: choice('bgm', 'sfx', 'dubbing'), startTime: num, duration: num, sourceOffset: num, allowTrim: bool, volume: num, speed: num, fadeIn: num, fadeOut: num }, ['assetId', 'startTime']);
@@ -401,9 +421,18 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
       }
       return { assets };
     });
-  add('ucs_metadata', '按中文含义生成专业UCS命名及分类。仅优化元数据，不伪装成音频内容分析。originalName包括原扩展名。',
-    { items: { type: 'array', items: object({ id: str, originalName: str, path: str, size: str, type: str }, ['id', 'originalName']) } }, ['items'],
-    async a => c.request('/api/ai/optimize-metadata', { items: a.items.map((item: Args) => ({ id: item.id, originalName: item.originalName, path: item.path || '', size: item.size || '', type: item.type || 'audio' })) }));
+  add('ucs_metadata', '按中文含义生成专业UCS命名及分类。每项提供 assetId 即原生听音，未提供仅分析文件名。originalName包括原扩展名。',
+    { items: { type: 'array', items: object({ id: str, assetId: str, originalName: str, path: str, size: str, type: str }, ['id', 'originalName']) } }, ['items'],
+    async a => {
+      const items = [];
+      if (a.items.some((i:Args) => i.assetId) && a.items.length > 10) throw new Error('听音命名每批最多10条。');
+      for (const item of a.items) {
+        const reference = item.assetId ? await extractAudioMetrics(c, c.asset(item.assetId), true) : null;
+        items.push({ id: item.id, originalName: item.originalName, path: item.path || '', size: item.size || '', type: item.type || 'audio',
+          ...(reference ? {soundtrack: splitDesignPreview(reference.data!, reference.evidence.analyzedSeconds)} : {}) });
+      }
+      return c.request('/api/ai/optimize-metadata', { items });
+    });
   add('library_search', '中英及相近词搜索音效库，返回ID、元数据及可用文件。', { query: str, limit: num }, ['query'], async a => {
     const state = await c.request('/api/sfx/library/state');
     const index = buildSfxLibraryIndex(state.categories || [], state.sounds || []);

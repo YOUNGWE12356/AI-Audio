@@ -67,7 +67,7 @@ test('web batch search fills a short list from an alternate and a continuation w
       searchBatchId: batchId, searchBatchItemId: 'wood', excludeSourceUrls: [excluded.sourceUrl] });
     assert.equal(response.status, 200);
     const result = await response.json();
-    assert.deepEqual(result.items.map((item: any) => item.title), [primary.title, catalog.title, web.title, continuation.title]);
+    assert.deepEqual(result.items.map((item: any) => item.title), [primary.title, catalog.title, continuation.title, web.title]);
     assert.deepEqual(result.attemptedQueries, ['wood creak', 'wood squeak']);
     assert.equal(calls[0].state, calls[2].state);
     assert.ok(calls[1].excludedPreviewUrls?.has(primary.previewUrl));

@@ -239,8 +239,13 @@ export function createServerSecurity(options: { privateRoot: string; uploadRoot?
         for (const entry of await fs.promises.readdir(directory, { withFileTypes: true })) {
           if (++files > 20_000) throw Object.assign(new Error('Storage limit exceeded'), { status: 429, code: 'STORAGE_LIMIT_EXCEEDED' });
           const file = path.join(directory, entry.name);
-          if (entry.isDirectory()) await visit(file);
-          else if (entry.isFile()) bytes += (await fs.promises.stat(file)).size;
+          try {
+            // FFmpeg and parallel jobs remove transient outputs during this walk.
+            if (entry.isDirectory()) await visit(file);
+            else if (entry.isFile()) bytes += (await fs.promises.lstat(file)).size;
+          } catch (error: any) {
+            if (error.code !== 'ENOENT') throw error;
+          }
           if (bytes > 1024 * 1024 * 1024) throw Object.assign(new Error('Storage limit exceeded'), { status: 429, code: 'STORAGE_LIMIT_EXCEEDED' });
         }
       };

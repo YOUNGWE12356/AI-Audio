@@ -1,3 +1,4 @@
+import { replaceAssistantManifest } from './assistantManifest';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,7 +31,7 @@ export function createVideoAnalysisJobs(options: {
   const persist = (job: StoredJob) => {
     job.updatedAt = Date.now();
     const file = path.join(options.directory, `${job.id}.json`);
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify(job)); fs.renameSync(`${file}.tmp`, file);
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(job)); replaceAssistantManifest(`${file}.tmp`, file);
   };
   for (const name of fs.readdirSync(options.directory)) {
     if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import ListeningReview from './ListeningReview';
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Music,
@@ -467,6 +468,7 @@ export default function MusicStudio({
                   )}
                 </button>
               </div>
+            <ListeningReview task="music" context={standaloneMusicPrompt} apply={setStandaloneMusicPrompt} />
               <textarea
                 id="music-style-prompt"
                 disabled={isAnalyzingVisual}

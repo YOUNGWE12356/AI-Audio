@@ -1,3 +1,4 @@
+import { prepareSoundtrack } from '../services/soundtrackClient';
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Check, RefreshCw, Sparkles } from 'lucide-react';
 import { optimizeImportMetadata } from '../services/aiService';
@@ -59,14 +60,25 @@ function useNaming({ sources, onApply, onBusyChange, disabled = false }: Omit<Pr
     let succeeded = 0;
     let processed = 0;
     try {
-      for (let start = 0; start < pending.length; start += 20) {
+      for (let start = 0; start < pending.length; start += 4) {
         if (stop.current || !active.current) break;
-        const batch = pending.slice(start, start + 20);
+        const batch = pending.slice(start, start + 4);
         try {
-          const result = await optimizeImportMetadata(batch.map(source => ({
+          const prepared = [];
+          for (const source of batch) {
+            let file = source.originalFile;
+            if (!file && source.audioUrl) {
+              const response = await fetch(source.audioUrl);
+              if (!response.ok) throw new Error('音效读取失败，请重试。');
+              file = new File([await response.blob()], source.fileName);
+            }
+            if (!file) throw new Error('找不到可听取的文件。');
+            prepared.push({ soundtrack: await prepareSoundtrack(file),
             id: source.id, originalName: source.fileName, path: source.path,
             size: source.size, type: source.type,
-          })));
+            });
+          }
+          const result = await optimizeImportMetadata(prepared);
           if (!active.current) return;
           const byId = new Map(result.map(item => [item.id, item]));
           succeeded += batch.filter(source => byId.get(source.id)?.fileName).length;
@@ -180,7 +192,7 @@ export function SfxLibraryNamingControls() {
           </button>
         </>}
       </div>
-      <p className="text-[11px] text-slate-500">默认保留原名；仅点击“生成命名建议”才调用 AI，建议显示在下方对应文件中，确认后应用。</p>
+      <p className="text-[11px] text-slate-500">默认保留原名；点击“生成命名建议”后 GPT 分批听音，每份最多 36 秒，按听音计费，建议显示在下方对应文件中，确认后应用。</p>
       <p className="text-[11px] text-slate-500">已勾选 {naming.selected.length} 个 · 待生成 {naming.pending.length} 个 · 已有建议 {naming.changes.length} 个</p>
       {naming.notice && <p role="status" className="text-xs text-emerald-700">{naming.notice}</p>}
       {naming.error && <p role="alert" className="text-xs text-rose-600">{naming.error}</p>}

@@ -263,9 +263,9 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
     const request = createBatchSfxRequest({ ...row, searchQuery }, kind, row.excludedSources, searchBatchId, row.id);
     patchRow(row.id, { status: kind === 'search' ? '正在搜索…' : '正在生成音效…', error: undefined });
     if (kind === 'search') {
-      const result = await api(request.endpoint, { ...request.body, fillCandidates: true, alternateQuery }, 65_000);
+      const result = await api(request.endpoint, { ...request.body, description: row.description, fillCandidates: true, alternateQuery }, 140_000);
       if (!result.items?.length) throw new Error(result.message || '没有找到新的相关素材，请修改搜索词后重试。');
-      const versions: BatchVersion[] = result.items.map((item: any) => ({ id: batchId(), title: item.title, source: item.source, sourceUrl: item.sourceUrl, ticketId: item.id, kind: 'search' }));
+      const versions: BatchVersion[] = result.items.map((item: any) => ({ id: batchId(), title: item.matchScore == null ? item.title : `听感 ${item.matchScore}/100 · ${item.title} · ${item.matchReason}`, source: item.source, sourceUrl: item.sourceUrl, ticketId: item.id, kind: 'search' }));
       patchRow(row.id, current => ({ ...current, versions: [...current.versions, ...versions], activeVersionId: versions[0].id,
         excludedSources: [...new Set([...current.excludedSources, ...versions.map(v => v.sourceUrl!).filter(Boolean)])] }));
       let expired = 0;
@@ -400,7 +400,7 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
       {pendingAnalysis && <div role="alertdialog" aria-modal="false" aria-labelledby="batch-regenerate-title" aria-describedby="batch-regenerate-description" className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3" onKeyDown={e => { if (e.key === 'Escape') setPendingAnalysis(null); }}>
         <h4 id="batch-regenerate-title" className="text-sm font-semibold text-slate-800">重新生成需求表？</h4>
         <p id="batch-regenerate-description" className="text-xs leading-relaxed text-slate-600">重新生成会替换当前需求表，已经搜索或生成的音效（包含已确认版本和剪辑）将丢失，无法恢复。请先下载需要保留的音效。{file ? '将重新分析当前上传素材。' : '将重新分析当前填写的音效需求。'}新需求表生成失败时，当前需求表和音效会保留。</p>
-        <PointCostHint kind="token" /><p className="text-[11px] text-amber-700">视频和复杂表格可能分多次分析，按实际模型调用累计结算。</p>
+        <PointCostHint kind={file && /^(audio|video)\//.test(file.type) ? 'token-audio' : 'token'} /><p className="text-[11px] text-amber-700">视频和复杂表格可能分多次分析，按实际模型调用累计结算。</p>
         <div className="flex flex-wrap justify-end gap-2"><button type="button" autoFocus className={buttonClass} onClick={() => setPendingAnalysis(null)}>取消</button><button type="button" className={`${buttonClass} !border-amber-600 !bg-amber-600 !text-white`} disabled={locked || queueing || zipping} onClick={() => void analyze(pendingAnalysis.regenerate)}>确认重新生成</button></div>
       </div>}
       {showClearConfirm && <div role="alertdialog" aria-modal="false" aria-labelledby="batch-clear-title" aria-describedby="batch-clear-description" className="rounded-xl border border-red-200 bg-red-50 p-4 space-y-3" onKeyDown={e => { if (e.key === 'Escape' && !clearing) setShowClearConfirm(false); }}>
@@ -410,8 +410,8 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
       </div>}
         <div aria-label="批量制作素材上传区" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); if (!locked && e.dataTransfer.files[0]) chooseFile(e.dataTransfer.files[0]); }} className="rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 p-3">
           <input ref={inputRef} type="file" className="hidden" accept={SFX_BATCH_ACCEPT} onChange={e => { if (e.target.files?.[0]) chooseFile(e.target.files[0]); e.target.value = ''; }} />
-          <button className="flex items-center gap-2 text-xs font-bold text-emerald-700" disabled={locked} onClick={() => inputRef.current?.click()}><FileUp size={18} />{file ? '上传新视频 / 图片 / 需求表' : '上传视频 / 图片 / 需求表'}</button>
-          <p className="mt-2 text-[11px] text-slate-500">可拖拽上传；视频最大500MB，图片与需求表最大20MB。截图可粘贴到下方文本框。</p>
+          <button className="flex items-center gap-2 text-xs font-bold text-emerald-700" disabled={locked} onClick={() => inputRef.current?.click()}><FileUp size={18} />{file ? '上传新视频 / 音频 / 图片 / 需求表' : '上传视频 / 音频 / 图片 / 需求表'}</button>
+          <p className="mt-2 text-[11px] text-slate-500">可拖拽上传；视频最大500MB，音频、图片与需求表最大20MB。截图可粘贴到下方文本框。</p>
           {file && <div className="mt-3 flex min-w-0 items-center gap-3 text-xs text-slate-700">{imagePreview?.file === file && <img src={imagePreview.url} alt={`上传图片预览：${file.name}`} className="h-20 w-28 shrink-0 rounded-lg border border-slate-200 bg-white object-contain" />}<span className="min-w-0 truncate">{file.name}</span><button className="shrink-0" aria-label="移除素材" disabled={locked} onClick={() => { if (file === videoAsset?.file) storeVideo(null); setFile(null); }}><X size={14} /></button></div>}
         </div>
       <div id="batch-sfx-source" hidden={!sourceExpanded} className="space-y-4">
@@ -422,11 +422,11 @@ export default function BatchSfxStudio({ active = true, inputRequest = null }: {
         }} />
       <div className="flex flex-wrap items-center gap-3">
         <button className={`${buttonClass} !bg-emerald-600 !text-white !border-emerald-600`} disabled={locked || (!file && !instructions.trim())} onClick={() => requestAnalysis()}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}分析并列出需求</button>
-        <PointCostHint kind="token" />
+        <PointCostHint kind={file && /^(audio|video)\//.test(file.type) ? 'token-audio' : 'token'} />
         <label className="text-xs text-slate-600 flex items-center gap-1.5"><input type="checkbox" checked={append} disabled={locked} onChange={e => setAppend(e.target.checked)} />追加到现有列表</label>
         {!append && !!rows.length && <span className="text-xs text-amber-700">分析成功后将替换当前列表及其音频</span>}
       </div>
-      <p className="text-[11px] text-slate-500">关键词用中文填写，搜索或生成时自动提炼为1～2个英文词。视频仅识别新触发的动作/动效，同次动画合并，常驻背景与循环装饰不列需求；范围可手动校准。分析及关键词 AI 转换按实际 Token 计费；联网搜索整批成功共1积分，全部未找到不扣搜索积分，再次搜索算新一批；AI生成每条1版、2积分/秒。</p>
+      <p className="text-[11px] text-slate-500">关键词用中文填写，搜索或生成时自动提炼为1～2个英文词。视频仅识别新触发的动作/动效，同次动画合并，常驻背景与循环装饰不列需求；范围可手动校准。分析及关键词 AI 转换按实际 Token 计费；联网搜索整批成功共1积分，候选听音排序另按每次至少10积分计费，全部未找到不扣搜索积分，再次搜索算新一批；AI生成每条1版、2积分/秒。</p>
       </div>
     </section>
     {videoAsset && <BatchSfxVideo asset={videoAsset} rows={rows} activeRowId={activeRowId} activeOccurrenceIndex={activeOccurrenceIndex} locked={locked} active={active} onDuration={setVideoDuration} onSelect={selectVideoRange} onAdd={add} onMove={movePoint} onDelete={id => setRows(current => current.filter(row => row.id !== id))} onBeginPlayback={() => setActiveAudioId(null)} />}

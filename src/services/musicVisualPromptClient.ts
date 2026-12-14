@@ -35,7 +35,8 @@ export async function generateMusicPromptFromVisual(file: File, options: {
     try {
       const frames = await extractVideoKeyframes(videoFile, { maxFrames: 8, maxDimension: 960, jpegQuality: 0.78, signal,
         onProgress: (done, total) => options.onProgress(`正在提取视频画面 ${done}/${total}…`) });
-      files = frames.map(frame => ({ data: frame.base64, mimeType: 'image/jpeg', label: `视频关键帧，时间 ${frame.timestamp} 秒` }));
+      const soundtrack = await (await import('./soundtrackClient')).prepareSoundtrack(videoFile);
+      files = frames.map((frame, i) => ({ soundtrack: i === 0 ? soundtrack : undefined, data: frame.base64, mimeType: 'image/jpeg', label: `视频关键帧，时间 ${frame.timestamp} 秒` }));
     } catch (error) {
       signal.throwIfAborted();
       options.onProgress('浏览器无法解码，正在上传视频提取画面…');

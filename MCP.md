@@ -29,7 +29,7 @@
 
 ## 已接入客户端的规则更新
 
-搜索排队、有限重试和 auto 回退由服务器执行，部署后既有工具调用即使用新版行为，无需重新绑定令牌或先重读 `inspect_tools`。每次工具成功或失败均附带 `executionPolicy`（当前版本 `2026-11-18.1`）和 `serverGuidance`，同时保留原有结果字段与工具参数。客户端可直接根据本次结果继续：`poll_job` 查询返回的同一任务、`preview` 先试听、`review_batch` 保留成功条目并检查失败项；`stop` 不自动重做，`wait` 等待平台恢复，不自动触发付费回退。
+搜索排队、有限重试和 auto 回退由服务器执行，部署后既有工具调用即使用新版行为，无需重新绑定令牌或先重读 `inspect_tools`。每次工具成功或失败均附带 `executionPolicy`（当前版本 `2026-11-19.1`）和 `serverGuidance`，同时保留原有结果字段与工具参数。客户端可直接根据本次结果继续：`poll_job` 查询返回的同一任务、`preview` 先试听、`review_batch` 保留成功条目并检查失败项；`stop` 不自动重做，`wait` 等待平台恢复，不自动触发付费回退。
 
 错误额外提供经过校验的 `errorDetails.code/status/requestId/retryAfterMs`，避免将积分不足与搜索繁忙统称为限流。后台任务记录启动时的 `executionPolicyVersion`；查询历史任务不会重跑或将其标为按新策略执行。当前策略信息只说明服务器现在的行为。
 
@@ -45,9 +45,9 @@
 | 音乐、歌词、配乐提示词、画面配乐分析 | `generate_music`, `generate_lyrics`, `edit_lyrics`, `music_prompt`, `visual_music_prompt` |
 | 音效默认制作入口、指定AI生成、联网搜索、采集试听 | `produce_sound_effect`, `generate_sound_effect`, `prepare_sfx_query`, `search_online_sound_effects`, `capture_online_sound_effect` |
 | 音效需求表、批量需求分析、批量搜索或生成 | `sound_requirements`, `analyze_sfx_batch`, `produce_sfx_batch` |
-| 音频设计、视频画面/配乐/音效/字幕时间线分析 | `audio_design`, `analyze_video` |
+| 音频设计（含参考音频分析和设计文案）、视频画面/配乐/音效/字幕时间线分析 | `audio_design`, `analyze_video` |
 | 裁剪、压缩、格式、音量、响度、变速、移调、淡化、降噪、提取视频音轨 | `process_audio` |
-| 响度测量、BPM/调式信号估算、云端音频分析、指标解读 | `measure_audio`, `analyze_music_metrics`, `analyze_audio`, `semantic_audio_analysis` |
+| 响度测量、BPM/调式信号估算、原生听音分析及质检 | `measure_audio`, `analyze_music_metrics`, `analyze_audio`, `semantic_audio_analysis`, `review_audio` |
 | 时间线混音、音视频导出、分轨导出 | `mix_timeline`, `export_timeline_stems` |
 | 音乐分析命名、UCS元数据、重命名副本 | `music_analysis_naming`, `ucs_metadata`, `rename_files` |
 | 音效库搜索、读取、分类、上传与元数据修改 | `library_search`, `library_get_files`, `library_categories`, `library_import`, `library_edit_metadata` |
@@ -74,13 +74,19 @@ curl --fail -H "Authorization: Bearer <个人令牌>" \
 
 ## 推荐调用流程
 
-单条和批量制作可直接使用简短英文检索词。简短中文词会转成英文，例如「游戏失败」使用 `game over`。多关键词或完整声音描述由服务端提炼为 1～2 个英文词。首词无候选时，可在同一搜索条目内尝试一个备用词并返回 `attemptedQueries`。如果用户提供了有效的英文检索词，语义提炼改词后会优先将原词留作备用。候选按标题相关性和可取得的试听时长排列。用户明确指定英文检索词时，可以设置 `exactSearchQuery: true`。如果返回 `needs_clarification`，请把 `question` 转达给用户。生成使用完整的声音描述和用户指定的时长，备用检索沿用原搜索计费，描述理解沿用关键词提炼的 AI 用量记录。
+单条和批量制作可直接使用简短英文检索词。简短中文词会转成英文，例如「游戏失败」使用 `game over`。多关键词或完整声音描述由服务端提炼为 1～2 个英文词。首词无候选时，可在同一搜索条目内尝试一个备用词并返回 `attemptedQueries`。如果用户提供了有效的英文检索词，语义提炼改词后会优先将原词留作备用。候选先按标题相关性初筛，有试听时结合 `matchScore` 和 `matchReason` 排序。单次搜索最多评审 5 条，批量每项最多 4 条，每条最多听取开头 12 秒。未能试听的条目不打分。评分失败保留原候选。用户明确指定英文检索词时，可以设置 `exactSearchQuery: true`。如果返回 `needs_clarification`，请把 `question` 转达给用户。生成使用完整的声音描述和用户指定的时长，备用检索沿用原搜索计费，描述理解沿用关键词提炼的 AI 用量记录。
 
 普通“需要某种音效”请求使用 `produce_sound_effect`，批量使用 `produce_sfx_batch`，`mode`不填或填`auto`。默认先搜索并采集试听；搜索或候选采集服务报错且没有可用音效时，自动改为AI生成一次，返回`method=generate`、`fallback=true`和`fallbackReason`说明实际方式。部分候选失败但仍有可用音效时继续返回搜索结果。无匹配音效时 auto 模式也会生成一次；明确的搜索繁忙按前述规则排队和重试，持续不可用时回退。登录、权限、积分不足、平台整体持续限流、存储上限、未知429、参数错误和用户取消时停止。明确要求AI生成时填`mode=generate`，直接生成，不先查询或翻译搜索词；明确只搜索时填`mode=search`，失败也不自动生成。批量的单条`mode`可覆盖批次设置。
 
-音效批量制作：上传需求截图/文档/视频 → `analyze_sfx_batch` → 修改返回的需求 → `produce_sfx_batch` → 试听 → `process_audio`裁剪 → `package_files`下载。搜索模式与网页复用Envato30%、其他三库合计30%、全网40%及来源互补逻辑；中文关键词在搜索时提炼为1～2个英文检索词，生成时保留完整音效描述。生成与搜索均沿用原有计费；回退AI生成按实际生成计费，不是所有批量任务固定只扣1分。
+音效批量制作可上传需求截图、文档、音频或视频 → `analyze_sfx_batch` → 修改返回的需求 → `produce_sfx_batch` → 试听 → `process_audio`裁剪 → `package_files`下载。搜索模式与网页复用Envato30%、其他三库合计30%、全网40%及来源互补逻辑；中文关键词在搜索时提炼为1～2个英文检索词，生成时保留完整音效描述。原有搜索费之外，原生听音按每次模型请求的音频 Token 计费，默认 10 积分起。回退AI生成按实际生成计费，不是所有批量任务固定只扣1分。
 
-视频制作：上传视频 → `analyze_video`分别分析所需轨道 → 配乐/音效/配音生成工具逐条生成 → 试听/修改 → 用户明确需要导出时调用 `mix_timeline`，可再 `export_timeline_stems`。远程MCP不操作网页按钮，不会自动打开或跳转工作台。
+使用 `review_audio` 时传入 `assetId` 和 `task`，可选 `comparisonAssetId` 与 `context`。任务包含 `music`、`sfx`、`voice`、`mix`、`compare`、`midi`、`stems`、`transcript`、`library`。每份样本从前 5 分钟取最多 36 秒，结果含 `coverage`、`summary`、`findings`、`prompt` 和 `englishPrompt`。库内相似音另返回 `matches`，候选听音另计。分析依据为 `audio` 表示模型收到了原声，`metrics` 表示仅解读指标。配音核对请在 `context` 中提供原稿。
+
+`sound_requirements` 可传 `audioAssetId`、`videoAssetId` 或 `imageAssetId` 之一。UCS 听音命名请为同批每个 `ucs_metadata.items[]` 提供 `assetId`，每批最多 10 份。省略素材时仅处理名称。
+
+视频分析结合带时间戳的画面与可用原声。概览取最多 36 秒，长视频取首、中、尾各 12 秒，视频声音制作分段音效与字幕任务读取相应时段。缺少音轨时保留画面分析。分段任务按实际请求次数和用量计费。
+
+制作流程为上传视频 → `analyze_video`分别分析所需轨道 → 配乐/音效/配音生成工具逐条生成 → 试听/修改 → 用户明确需要导出时调用 `mix_timeline`，可再 `export_timeline_stems`。远程MCP不操作网页按钮，不会自动打开或跳转工作台。
 
 耗时操作优先放到后台：
 

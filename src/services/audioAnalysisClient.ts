@@ -1,8 +1,14 @@
+import { createDesignAudioPreview, createSemanticAnalysisClip } from '../utils/audioPreview';
+export { createSemanticAnalysisClip } from '../utils/audioPreview';
 import { analyzeDecodedAudio, type AnalyzerResult } from '../utils/audioMetrics';
 import { createAudioEvidence } from '../utils/audioEvidence';
 import { FACTORY_METER_SAMPLE_RATE, measureFactoryLoudness } from './audioFactoryLoudness';
 
 export async function extractLocalAudioEvidence(file: File, signal?: AbortSignal) {
+  return (await prepareAudioReference(file, signal)).audioMetrics;
+}
+
+export async function prepareAudioReference(file: File, signal?: AbortSignal, includePreview = false) {
   signal?.throwIfAborted();
   if (file.size > 100 * 1024 * 1024) throw new Error('音频超过 100MB，请先压缩或截取后分析。');
   const buffer = await decodeAudioFile(file);
@@ -16,7 +22,10 @@ export async function extractLocalAudioEvidence(file: File, signal?: AbortSignal
   } as AudioBuffer;
   const result = analyzeDecodedAudio(analyzed, file.name);
   signal?.throwIfAborted();
-  return createAudioEvidence(result, buffer.duration);
+  const audioMetrics = createAudioEvidence(result, buffer.duration);
+  const data = includePreview ? await createDesignAudioPreview(analyzed) : undefined;
+  signal?.throwIfAborted();
+  return { audioMetrics, data };
 }
 
 export async function decodeAudioFile(file: File, sampleRate?: number) {
@@ -29,58 +38,6 @@ export async function decodeAudioFile(file: File, sampleRate?: number) {
     await audioCtx.close();
   }
 }
-export const createSemanticAnalysisClip = (buffer: AudioBuffer, maxSeconds = 36, targetSampleRate = 16000) => {
-  const segmentCount = buffer.duration > maxSeconds ? 3 : 1;
-  const totalDuration = Math.min(buffer.duration, maxSeconds);
-  const segmentDuration = Math.max(totalDuration / segmentCount, 1 / targetSampleRate);
-  const segmentStarts = segmentCount === 1
-    ? [0]
-    : [
-        0,
-        Math.max(0, (buffer.duration - segmentDuration) / 2),
-        Math.max(0, buffer.duration - segmentDuration),
-      ];
-  const frameCount = Math.max(1, Math.floor(totalDuration * targetSampleRate));
-  const wavBuffer = new ArrayBuffer(44 + frameCount * 2);
-  const view = new DataView(wavBuffer);
-  const writeString = (offset: number, value: string) => {
-    for (let index = 0; index < value.length; index += 1) {
-      view.setUint8(offset + index, value.charCodeAt(index));
-    }
-  };
-  writeString(0, 'RIFF');
-  view.setUint32(4, 36 + frameCount * 2, true);
-  writeString(8, 'WAVE');
-  writeString(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, targetSampleRate, true);
-  view.setUint32(28, targetSampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeString(36, 'data');
-  view.setUint32(40, frameCount * 2, true);
-
-  const channels = Array.from(
-    { length: Math.min(buffer.numberOfChannels, 2) },
-    (_, index) => buffer.getChannelData(index),
-  );
-  for (let index = 0; index < frameCount; index += 1) {
-    const outputSeconds = index / targetSampleRate;
-    const segmentIndex = Math.min(segmentStarts.length - 1, Math.floor(outputSeconds / segmentDuration));
-    const segmentOffsetSeconds = outputSeconds - segmentIndex * segmentDuration;
-    const sourceSeconds = segmentStarts[segmentIndex] + segmentOffsetSeconds;
-    const sourceIndex = Math.min(buffer.length - 1, Math.floor(sourceSeconds * buffer.sampleRate));
-    const sample = channels.reduce((sum, channel) => sum + (channel[sourceIndex] || 0), 0)
-      / Math.max(channels.length, 1);
-    const clamped = Math.max(-1, Math.min(1, sample));
-    view.setInt16(44 + index * 2, clamped < 0 ? clamped * 0x8000 : clamped * 0x7FFF, true);
-  }
-
-  return new Blob([view], { type: 'audio/wav' });
-};
-
 const requestGlobalMusicAnalysis = async (
   file: File,
   buffer: AudioBuffer,
@@ -135,7 +92,7 @@ export async function analyzeAudioFile(file: File, options: { signal?: AbortSign
   options.signal?.throwIfAborted();
   if (options.semantic === false) return { ...localResult, semanticSkipped: true };
   try {
-    options.onStage?.('GPT 解读音频指标');
+    options.onStage?.('GPT 深度听音与指标分析');
     const globalAnalysis = await requestGlobalMusicAnalysis(file, buffer, localResult, options.signal);
     return {
       ...localResult,

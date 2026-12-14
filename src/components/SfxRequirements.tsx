@@ -263,12 +263,13 @@ const MAX_REFERENCE_FILE_BYTES = 80 * 1024 * 1024;
 
 const isSupportedReferenceFile = (file: File) => (
   file.type.startsWith('image/')
-  || file.type.startsWith('video/')
+  || file.type.startsWith('video/') || file.type.startsWith('audio/')
 );
 
 const getReferenceFileKind = (file: File | null) => {
   if (!file) return '参考文件';
   if (file.type.startsWith('image/')) return '图片/截图';
+  if (file.type.startsWith('audio/')) return '音频参考';
   if (file.type.startsWith('video/')) return '视频/画面参考';
   return '参考文件';
 };
@@ -883,7 +884,7 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
 
   const processReferenceFile = (file: File, source: 'upload' | 'drop' | 'paste' = 'upload') => {
     if (!isSupportedReferenceFile(file)) {
-      setError('只支持上传图片/截图或视频文件，不支持音频参考。');
+      setError('支持图片、视频或音频参考。');
       return;
     }
     if (file.size > MAX_REFERENCE_FILE_BYTES) {
@@ -899,7 +900,9 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
     const previewUrl = URL.createObjectURL(file);
     setScreenshotPreview(previewUrl);
 
-    // Read as base64
+    setScreenshotBase64(null);
+    if (!file.type.startsWith('image/')) return;
+    // Only images are embedded. Audio and video are decoded on submission.
     const reader = new FileReader();
     reader.onload = () => {
       setScreenshotBase64(reader.result as string);
@@ -1165,7 +1168,7 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
       return;
     }
 
-    if (screenshot && !screenshotBase64) {
+    if (screenshot?.type.startsWith('image/') && !screenshotBase64) {
       setError('参考文件还在读取中，请稍等一秒后再生成。');
       return;
     }
@@ -1204,7 +1207,12 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
 
     try {
       let imageObj = null;
-      if (requestReferenceBase64 && requestReferenceFile) {
+      if (requestReferenceFile?.type.startsWith('audio/')) {
+        imageObj = { mimeType: 'audio/wav', data: '', soundtrack: await (await import('../services/soundtrackClient')).prepareSoundtrack(requestReferenceFile) };
+      } else if (requestReferenceFile?.type.startsWith('video/')) {
+        const { extractAudioDesignVideoKeyframes } = await import('../services/aiService');
+        imageObj = { mimeType: 'video/frames', data: '', frames: await extractAudioDesignVideoKeyframes(requestReferenceFile, { sfxBatch: true, onProgress: setLoadingMessage }) };
+      } else if (requestReferenceBase64 && requestReferenceFile) {
         imageObj = {
           data: requestReferenceBase64,
           mimeType: requestReferenceFile.type
@@ -1308,8 +1316,8 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
       const template = args.templateType || 'game_sfx_general';
       if (!TEMPLATE_INFO[template as TemplateType]) throw new Error('未知需求表模板。');
       const image = files[0];
-      if (image && (!image.type.startsWith('image/') || image.size > MAX_REFERENCE_FILE_BYTES)) throw new Error('需求表参考须为 80MB 以内的图片。');
-      const base64 = image ? await new Promise<string>((resolve, reject) => {
+      if (image && (!isSupportedReferenceFile(image) || image.size > MAX_REFERENCE_FILE_BYTES)) throw new Error('需求表参考须为 80MB 以内的图片、音频或视频。');
+      const base64 = image?.type.startsWith('image/') ? await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));
         reader.onerror = () => reject(new Error('读取参考截图失败。'));
@@ -1387,8 +1395,8 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
   const currentTemplate = TEMPLATE_INFO[templateType];
   const hasSelectedTemplate = Boolean(currentTemplate);
   const hasTextSource = inputText.trim().length > 0;
-  const hasImageSource = Boolean(screenshot && screenshotBase64);
-  const isImageLoading = Boolean(screenshot && !screenshotBase64);
+  const isImageLoading = Boolean(screenshot?.type.startsWith('image/') && !screenshotBase64);
+  const hasImageSource = Boolean(screenshot && !isImageLoading);
   const canGenerateRequirements = hasSelectedTemplate && !isImageLoading;
   const uploadedReferenceKind = getReferenceFileKind(screenshot);
 
@@ -1402,7 +1410,7 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
             <h2 id="sfx-req-title" className="text-xl font-bold tracking-tight text-slate-800">音效需求表优化</h2>
           </div>
           <p className="text-xs text-slate-500">
-            支持输入简短想法，或上传图片/截图、视频参考文件，通过 AI 识别表格、画面与字幕，标准化音频制作需求表。
+            支持输入简短想法，或上传图片、音频、视频参考文件，通过 AI 识别表格、画面与字幕，标准化音频制作需求表。
           </p>
         </div>
       </div>
@@ -1546,7 +1554,7 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
                 type="file"
                 ref={fileInputRef}
                 onChange={handleFileChange}
-                accept="image/*,video/*"
+                accept="image/*,video/*,audio/*"
                 className="hidden"
               />
 
@@ -1557,7 +1565,7 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
                   </div>
                   <div>
                     <p className="text-xs font-semibold text-slate-700">拖拽或上传参考文件到此</p>
-                    <p className="text-[10px] text-slate-400 mt-1">支持图片/截图、视频；图片也可 Ctrl+V 粘贴</p>
+                    <p className="text-[10px] text-slate-400 mt-1">支持图片/截图、音频、视频；图片也可 Ctrl+V 粘贴</p>
                   </div>
                 </div>
               ) : (
@@ -1598,7 +1606,7 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
               )}
             </div>
             <p className="text-[10px] text-slate-400 leading-relaxed">
-              参考文件不是必填：图片/截图用于识别表格或画面；视频只分析画面与字幕，不分析视频内音频。
+              参考文件不是必填：图片/截图用于识别表格或画面；音频和有声视频会提取原声供 GPT 听音，视频同时分析画面与字幕。
             </p>
             {pasteMessage && (
               <div className="flex items-center gap-1.5 rounded-lg border border-emerald-100 bg-emerald-50 px-3 py-2 text-[10px] font-medium text-emerald-700">
@@ -1610,7 +1618,7 @@ export default function SfxRequirements({ active, hasAiTextModel, assistantReque
             {/* Run Generation Button Action */}
             <div className="pt-2 shrink-0">
               <div className="mb-2 flex justify-end">
-                <PointCostHint kind="token" />
+                <PointCostHint kind={screenshot && /^(audio|video)\//.test(screenshot.type) ? 'token-audio' : 'token'} />
               </div>
               <button
                 id="btn-generate-requirements"

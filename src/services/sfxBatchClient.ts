@@ -6,12 +6,13 @@ import { needsBatchSearchQuery } from './sfxBatchBilling';
 import { batchId } from './sfxBatchProject';
 import { SFX_BATCH_VIDEO_MAX_FRAMES, SFX_BATCH_VIDEO_MIN_FRAMES, SFX_BATCH_VIDEO_FRAME_INTERVAL, SFX_BATCH_VIDEO_MAX_DIMENSION, SFX_BATCH_VIDEO_JOB_TIMEOUT_MS, SFX_BATCH_RANGE_MAX_FRAMES, SFX_BATCH_RANGE_FRAME_INTERVAL, batchRangeFrameCount } from './sfxBatchVideoAnalysis';
 
-export const SFX_BATCH_ACCEPT = 'image/*,video/*,.xlsx,.csv,.tsv,.txt,.md,.json,.docx';
+export const SFX_BATCH_ACCEPT = 'image/*,video/*,audio/*,.xlsx,.csv,.tsv,.txt,.md,.json,.docx';
 export function validateSfxBatchFile(file: Pick<File, 'name' | 'type' | 'size'>) {
   const kind = file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v|mkv|avi)$/i.test(file.name) ? 'video'
+    : file.type.startsWith('audio/') || /\.(wav|mp3|ogg|flac|m4a)$/i.test(file.name) ? 'audio'
     : file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.name) ? 'image'
     : /\.(xlsx|csv|tsv|txt|md|json|docx)$/i.test(file.name) ? 'table' : null;
-  if (!kind) throw new Error('支持视频、图片截图、XLSX、CSV、TSV、TXT、JSON 和 DOCX；旧 XLS 请另存为 XLSX。');
+  if (!kind) throw new Error('支持音频、视频、图片截图、XLSX、CSV、TSV、TXT、JSON 和 DOCX；旧 XLS 请另存为 XLSX。');
   if (!file.size || file.size > (kind === 'video' ? 500 : 20) * 1024 * 1024) throw new Error(kind === 'video'
     ? '视频为空或超过500MB，请压缩或分段后上传。' : '文件为空或超过20MB。');
   return kind;
@@ -78,6 +79,10 @@ export async function prepareSfxBatchInput(file: File | null, instructions: stri
   if (file) {
     sourceType = validateSfxBatchFile(file);
     if (sourceType === 'table') { onProgress('正在读取需求表…'); text = await readSfxBatchDocument(file); }
+    else if (sourceType === 'audio') {
+      onProgress('正在提取参考音频…');
+      files = [{ mimeType: 'audio/wav', soundtrack: await (await import('./soundtrackClient')).prepareSoundtrack(file) }];
+    }
     else if (sourceType === 'image') {
       // Table screenshots need their small text. Preserve supported originals
       // within the server's image budget instead of downsampling to 1600px.
@@ -100,7 +105,8 @@ export async function prepareSfxBatchInput(file: File | null, instructions: stri
           maxDimension: SFX_BATCH_VIDEO_MAX_DIMENSION, jpegQuality: 0.62,
           onProgress: (done, total) => onProgress(`正在读取视频画面 ${done}/${total}…`) });
         if (frames.length < SFX_BATCH_VIDEO_MIN_FRAMES) throw new Error('视频画面读取不完整。');
-        files = frames.map(frame => ({ data: frame.base64, mimeType: 'image/jpeg', label: `视频画面 ${frame.timestamp.toFixed(2)} 秒` }));
+        const soundtrack = await (await import('./soundtrackClient')).prepareSoundtrack(file);
+        files = frames.map((frame, i) => ({ soundtrack: i === 0 ? soundtrack : undefined, data: frame.base64, mimeType: 'image/jpeg', label: `视频画面 ${frame.timestamp.toFixed(2)} 秒` }));
       } catch {
         onProgress('正在上传视频，使用服务器提取画面…');
         const { extractAudioDesignVideoKeyframes } = await import('./aiService');
@@ -117,7 +123,8 @@ export async function prepareSfxBatchRangeInput(file: File, start: number, end: 
       maxFrames: SFX_BATCH_RANGE_MAX_FRAMES, minFrames: 6, frameIntervalSeconds: SFX_BATCH_RANGE_FRAME_INTERVAL,
       includeBoundaries: true, requireCompleteCoverage: true, maxDimension: SFX_BATCH_VIDEO_MAX_DIMENSION, jpegQuality: 0.62,
       onProgress: (done, total) => onProgress(`正在密集读取 ${start.toFixed(3)}～${end.toFixed(3)} 秒范围画面 ${done}/${total}…`) });
-    return frames.map(frame => ({ data: frame.base64, mimeType: 'image/jpeg', label: `视频画面 ${frame.timestamp.toFixed(3)} 秒` }));
+    const soundtrack = await (await import('./soundtrackClient')).prepareSoundtrack(file, start, end);
+    return frames.map((frame, i) => ({ soundtrack: i === 0 ? soundtrack : undefined, data: frame.base64, mimeType: 'image/jpeg', label: `视频画面 ${frame.timestamp.toFixed(3)} 秒` }));
   } catch {
     onProgress('正在使用服务器密集读取选定范围…');
     const { extractAudioDesignVideoKeyframes } = await import('./aiService');

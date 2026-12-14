@@ -4,7 +4,7 @@
  */
 
 import React, { useMemo, useRef, useState } from 'react';
-import { extractLocalAudioEvidence } from '../services/audioAnalysisClient';
+import { prepareAudioReference } from '../services/audioAnalysisClient';
 import type { AudioMetricEvidence } from '../utils/audioEvidence';
 import {
   AlertCircle,
@@ -39,6 +39,7 @@ interface MusicNamingItem {
   semanticReason?: string;
   semanticModel?: string;
   audioMetrics?: AudioMetricEvidence;
+  data?: string;
   mood?: string;
   bassPercent?: number;
   midPercent?: number;
@@ -139,14 +140,14 @@ const downloadBlob = (blob: Blob, fileName: string) => {
 };
 
 const analyzeMusicFile = async (file: File) => {
-  const audioMetrics = await extractLocalAudioEvidence(file);
+  const { audioMetrics, data } = await prepareAudioReference(file, undefined, true);
   const { metrics } = audioMetrics;
   return { duration: audioMetrics.sourceDuration, bpm: metrics.bpm.value,
     keyName: `${metrics.musicalMode.name.split(' ')[0]} ${metrics.musicalMode.englishName}`,
     keyConfidence: metrics.musicalMode.confidence,
     bassPercent: metrics.audioProfile.bassPercent, midPercent: metrics.audioProfile.midPercent,
     highPercent: metrics.audioProfile.highPercent, rms: Math.pow(10, metrics.audioProfile.rmsDb / 20),
-    audioMetrics };
+    audioMetrics, data };
 };
 
 type NamingResponseItem = { index: number; scene: string; mood: string;
@@ -159,8 +160,8 @@ const requestAudioSemanticMusicNaming = async (items: MusicNamingItem[]) => {
     try {
       const response = await fetch('/api/ai/music-analysis-naming', {
         method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(90_000),
-        body: JSON.stringify({ items: batch.map(item => ({ sourceName: item.sourcePath || item.file.name, audioMetrics: item.audioMetrics })) }),
+        signal: AbortSignal.timeout(150_000),
+        body: JSON.stringify({ items: batch.map(item => ({ sourceName: item.sourcePath || item.file.name, audioMetrics: item.audioMetrics, data: item.data })) }),
       });
       const payload = await response.json().catch(() => null);
       if (!response.ok) throw new Error(payload?.error || `GPT 命名分析失败（${response.status}）。`);
@@ -313,13 +314,14 @@ export default function MusicAnalysisNaming() {
     const locallyAnalyzedItems = nextItems.filter(item => item.status === 'analyzing' && item.audioMetrics);
     if (locallyAnalyzedItems.length > 0) {
       try {
-        setStatus('本地参数检测完成，正在请求 GPT 解读并生成待审核命名...');
+        setStatus('正在由 GPT 听取音频并生成待审核命名…');
         const semanticResult = await requestAudioSemanticMusicNaming(locallyAnalyzedItems);
         const semanticByOriginalIndex = new Map<number, NonNullable<typeof semanticResult.items>[number]>();
         (semanticResult.items || []).forEach(item => semanticByOriginalIndex.set(item.index, item));
         let doneIndex = 0;
         nextItems = nextItems.map((item) => {
           if (item.status !== 'analyzing' || !item.audioMetrics) return item;
+          item = { ...item, data: undefined };
           const semantic = semanticByOriginalIndex.get(doneIndex);
           doneIndex += 1;
           if (!semantic || semantic.error) {
@@ -347,10 +349,10 @@ export default function MusicAnalysisNaming() {
         setItems(nextItems);
         const semanticDoneCount = nextItems.filter(item => item.status === 'done').length;
         const failedCount = nextItems.filter(item => item.status === 'error').length;
-        setStatus(`GPT 指标解读完成：${semanticDoneCount}/${nextItems.length} 个文件已生成命名建议；未直接听音。${failedCount ? ` ${failedCount} 个失败，可重新分析。` : ''}`);
+        setStatus(`GPT 深度听音完成：${semanticDoneCount}/${nextItems.length} 个文件已生成命名建议。${failedCount ? ` ${failedCount} 个失败，可重新分析。` : ''}`);
       } catch (reason: any) {
         nextItems = nextItems.map(item => item.status === 'analyzing' ? {
-          ...item,
+          ...item, data: undefined,
           status: 'error',
           progress: 0,
           error: reason?.message || 'API 情绪/场景分析失败。',
@@ -380,7 +382,7 @@ export default function MusicAnalysisNaming() {
         item.scene || '',
         item.mood || '',
         item.status === 'done' ? '已命名' : item.status === 'error' ? (item.error || '分析失败') : '未分析',
-        item.audioMetrics ? '本地指标 + GPT解读（未直接听音）' : '',
+        item.audioMetrics ? '本地指标 + GPT 深度听音' : '',
         item.audioMetrics ? String(item.audioMetrics.analyzedSeconds) : '',
         item.semanticReason || '',
       ]),
@@ -432,7 +434,7 @@ export default function MusicAnalysisNaming() {
           <div>
             <h2 className="text-lg font-black text-slate-900">音乐分析命名</h2>
             <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-500">
-              本地检测 BPM、调式与频谱（最长前 5 分钟），由 GPT 参考调式、速度、动态和文件名推测情绪，未直接听音。新名称可选择包含原文件名、编号、情绪、场景、调式和 BPM；情绪与场景均可手动修改。
+              本地检测 BPM、调式与频谱（最长前 5 分钟），GPT 深度听音（最多 36 秒），结合实测指标判断情绪和适用场景。新名称可选择包含原文件名、编号、情绪、场景、调式和 BPM；情绪与场景均可手动修改。
             </p>
           </div>
           <div className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-100 bg-slate-50 p-2 text-[10px] font-bold text-slate-500">
@@ -575,7 +577,7 @@ export default function MusicAnalysisNaming() {
                 导出重命名文件
               </button>
               <div className="col-span-3">
-                <PointCostHint kind="token" />
+                <PointCostHint kind="token-audio" />
               </div>
             </div>
           </div>

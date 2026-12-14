@@ -157,10 +157,13 @@ test('actual FFmpeg conversion, exact timed clip propagation, and unicode ZIP fi
     context.request = async (endpoint, body) => { requests.push({ endpoint, body }); return { analysis: { analysisBasis: 'metrics' } }; };
     await tools.find(t => t.name === 'audio_design')!.execute({ assetIds: [speech.id], requirements: '参考音频设计配乐' });
     assert.equal(requests[0].body.files[0].audioMetrics.method, 'local-signal-estimation');
-    assert.equal(requests[0].body.files[0].data, undefined);
+    const designClip = Buffer.from(requests[0].body.files[0].data, 'base64');
+    assert.equal(designClip.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(designClip.length, 44 + 16000 * 2);
     const semantic = await tools.find(t => t.name === 'semantic_audio_analysis')!.execute({ assetId: speech.id }) as any;
-    assert.equal(requests[1].endpoint, '/api/ai/audio-analysis/metrics');
-    assert.ok(requests[1].body.metadata.audioProfile);
+    assert.equal(requests[1].endpoint, '/api/ai/audio-analysis/semantic');
+    assert.ok(JSON.parse(requests[1].body.get('metadata')).audioProfile);
+    assert.deepEqual(Buffer.from(await requests[1].body.get('audio').arrayBuffer()), designClip);
     assert.equal(semantic.analyzedSeconds, 1);
     context.request = priorRequest;
     const processed = await tools.find(t => t.name === 'process_audio')!.execute({ assetId: speech.id, name: '台词_09_单声道', channels: 'mono', format: 'wav', sampleRate: 24000 }) as any;

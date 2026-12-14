@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import ListeningReview from './ListeningReview';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { 
   Database, 
@@ -1222,7 +1223,7 @@ export default function SfxLibrary({ active, assistantSearchQuery = '', assistan
     if (sound.url) {
       return sound.url;
     }
-    return 'https://assets.mixkit.co/active_storage/sfx/2568/2568-84.wav';
+    return sound.storageKey ? `/api/sfx/library/stream?key=${encodeURIComponent(sound.storageKey)}` : '';
   };
 
   const getAudioDownloadUrl = (sound: SoundEffect) => (
@@ -4322,8 +4323,9 @@ export default function SfxLibrary({ active, assistantSearchQuery = '', assistan
           </div>
 
           {/* Table list of matching sounds */}
+            <ListeningReview task="library" apply={setSearchQuery} />
           <SfxLibraryNamingProvider
-            sources={filteredSounds.map(sound => ({ ...sound, type: sound.format }))}
+            sources={filteredSounds.map(sound => ({ ...sound, type: sound.format, audioUrl: sound.downloadUrl || sound.url || sound.previewUrl || (sound.storageKey ? `/api/sfx/library/stream?key=${encodeURIComponent(sound.storageKey)}` : undefined) }))}
             onApply={changes => applyNaming('library', changes)}
             onBusyChange={setIsLibraryNamingBusy}
             disabled={!canModifyLibrary || !isServerLibraryReady || isImportModalOpen}

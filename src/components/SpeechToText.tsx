@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import ListeningReview from './ListeningReview';
 import React, { useRef, useState, useEffect } from 'react';
 import { 
   Play, 
@@ -343,6 +344,7 @@ export default function SpeechToText({ initialFile, assistantRequestId }: Speech
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Parameters & Source Input */}
       <div className="lg:col-span-7 space-y-5">
+        <ListeningReview task="transcript" />
         <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5 shadow-sm">
           <div>
             <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wide flex items-center gap-2">

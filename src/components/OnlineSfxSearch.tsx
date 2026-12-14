@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Check, ExternalLink, Globe, Loader2, Search, Square, RotateCcw } from 'lucide-react';
 import GeneratedAudioPlayer, { sanitizeAudioFileName } from './GeneratedAudioPlayer';
-import PointCostHint from './PointCostHint';
 import { exactStudioSearchQuery, resolveStudioSearchQuery, searchStudioSfx, type StudioSearchPlan } from '../services/sfxStudioIntentClient';
 import type { CapturedOnlineSfx, OnlineSfxItem } from '../services/onlineSfxTypes';
 
@@ -93,7 +92,7 @@ export default function OnlineSfxSearch() {
       const { result: response, usedQuery } = await searchStudioSfx(
         { searchQuery: english, alternateQuery: continued ? undefined : prepared.alternateQuery },
         searchTerm => post<{ items: OnlineSfxItem[]; page: number; nextPage: number; elapsedMs: number; message?: string }>(
-          'search', { query: searchTerm, page: searchTerm === english ? page : 1, excludeSourceUrls: Array.from(seen) }, current.signal),
+          'search', { query: searchTerm, description: query, page: searchTerm === english ? page : 1, excludeSourceUrls: Array.from(seen) }, current.signal),
         current.signal,
         searchTerm => { setSearchQuery(searchTerm); setMessage('正在尝试同一音效的备用检索词…'); },
       );
@@ -143,7 +142,7 @@ export default function OnlineSfxSearch() {
             {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}{busy ? '搜索 / 采集中' : repeatsCurrentQuery ? '再搜一批（最多 100 条）' : '搜索并采集（最多 100 条）'}
           </button>
           {busy && <button type="button" onClick={() => { controller.current?.abort(); setMessage('已停止等待，完成的音效已保留。'); }} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-3 text-xs text-slate-600"><Square className="w-3 h-3" />停止</button>}
-          <PointCostHint kind="online-sfx" className="ml-auto" />
+          <span className="ml-auto text-[11px] text-slate-500">搜索 1 分 · 前 5 条可用试听按 GPT 听感排序，另计听音积分（10 分起）</span>
         </div>
         {query.trim() && !exactStudioSearchQuery(query) && <p className="text-[11px] text-amber-700">描述提炼按 AI 实际用量结算。</p>}
       </form>
@@ -154,7 +153,7 @@ export default function OnlineSfxSearch() {
     </div>}
     <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
       {rows.map((row, index) => <article key={row.id} style={{ contentVisibility: 'auto', containIntrinsicSize: '560px' }} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-        <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-xs font-bold text-slate-800 break-words">{index + 1}. {row.title}</p><p className="mt-1 text-[10px] text-slate-500">{row.source}{row.author ? ` · ${row.author}` : ''} · 试听版本</p></div>
+        <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-xs font-bold text-slate-800 break-words">{index + 1}. {row.title}</p><p className="mt-1 text-[10px] text-slate-500">{row.matchScore != null ? `听感匹配 ${row.matchScore}/100 · ${row.matchReason} · ` : '标题匹配 · '}{row.source}{row.author ? ` · ${row.author}` : ''} · 试听版本</p></div>
           <a href={row.sourceUrl} target="_blank" rel="noopener noreferrer" className="shrink-0 text-[11px] text-emerald-700 inline-flex items-center gap-1">来源<ExternalLink className="w-3 h-3" /></a></div>
         {row.result ? <><GeneratedAudioPlayer id={row.id} url={row.result.url} title={row.title} titleBadge="试听采集" durationHint={row.result.duration}
           activeId={activeId} setActiveId={setActiveId} enableRangeDownload deferDecode downloadFileName={`${sanitizeAudioFileName(row.title)}_preview.wav`} downloadLabel="下载试听 WAV" />

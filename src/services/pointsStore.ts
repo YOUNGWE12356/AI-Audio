@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { replaceAssistantManifest } from './assistantManifest';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -48,7 +49,7 @@ export class PointsStore {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const temporary = `${this.file}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 });
-    fs.renameSync(temporary, this.file);
+    replaceAssistantManifest(temporary, this.file);
     this.state = state;
   }
   private change(action: (next: State) => void) {

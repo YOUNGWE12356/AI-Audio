@@ -54,7 +54,7 @@ export function buildSubtitleClips(observations: SubtitleObservation[], duration
 export async function analyzeVideoSubtitles(
   frames: SubtitleFrame[], duration: number,
   generate: typeof generateAiContent = generateAiContent,
-  options: { batchSize?: number; signal?: AbortSignal; onProgress?: (completed: number, total: number) => void } = {},
+  options: { audio?: (start: number, end: number) => Promise<unknown[]>; batchSize?: number; signal?: AbortSignal; onProgress?: (completed: number, total: number) => void } = {},
 ) {
   if (!frames.length || duration > MAX_SUBTITLE_VIDEO_SECONDS) {
     throw Object.assign(new Error('逐条字幕同步目前支持 5 分钟以内的视频，请分段后分析。'), { status: 422 });
@@ -83,7 +83,11 @@ export async function analyzeVideoSubtitles(
         contents.push({ text: `帧编号 ${batch.offset + index}，时间 ${frame.timestamp.toFixed(3)} 秒` });
         contents.push({ inlineData: { data: frame.base64, mimeType: 'image/jpeg' } });
       });
-      const response = await generate({ contents, config: {
+      if (options.audio) {
+        const audio = await options.audio(batch.frames[0].timestamp, Math.min(duration, batch.frames.at(-1)!.timestamp + SUBTITLE_SAMPLE_INTERVAL));
+        if (audio.length) contents.push(...audio as any[], { text: '原声仅辅助判断说话人和辨别同音字，只输出画面确实可见的字幕，不添加听到但未显示的台词。' });
+      }
+      const response = await generate({ contents, signal: options.signal, config: {
         responseMimeType: 'application/json', maxOutputTokens: 8192,
         responseSchema: { type: Type.OBJECT, required: ['frames'], properties: {
           frames: { type: Type.ARRAY, items: { type: Type.OBJECT,

@@ -6,6 +6,7 @@ export interface VideoKeyframe {
 }
 
 export interface PreparedAnalysisMedia {
+  soundtrack?: import('../services/listeningParts').SoundWindow[];
   data?: string;
   audioMetrics?: AudioMetricEvidence;
   mimeType: string;
@@ -290,6 +291,7 @@ export async function prepareFilesForAnalysis(
   options: {
     signal?: AbortSignal;
     onProgress?: (message: string) => void;
+    includeAudioPreview?: boolean;
   } = {},
 ): Promise<PreparedAnalysisMedia[]> {
   const prepared: PreparedAnalysisMedia[] = [];
@@ -306,10 +308,10 @@ export async function prepareFilesForAnalysis(
     const prefix = `${fileIndex + 1}/${files.length}`;
 
     if (isAudioFile(file)) {
-      options.onProgress?.(`正在本地检测音频参数（${prefix}），随后交给 GPT 解读`);
-      const { extractLocalAudioEvidence } = await import('../services/audioAnalysisClient');
-      const audioMetrics = await extractLocalAudioEvidence(file, options.signal);
-      appendPrepared([{ mimeType: AUDIO_METRICS_MIME, audioMetrics, label: `音频参考：${file.name}` }]);
+      options.onProgress?.(`正在分析音频参数并准备参考素材（${prefix}）`);
+      const { prepareAudioReference } = await import('../services/audioAnalysisClient');
+      const reference = await prepareAudioReference(file, options.signal, options.includeAudioPreview);
+      appendPrepared([{ mimeType: AUDIO_METRICS_MIME, ...reference, label: `音频参考：${file.name}` }]);
       continue;
     }
 
@@ -321,7 +323,9 @@ export async function prepareFilesForAnalysis(
           options.onProgress?.(`正在提取视频关键帧 ${completed}/${total}（${prefix}）`);
         },
       });
+      const soundtrack = options.includeAudioPreview ? await (await import('../services/soundtrackClient')).prepareSoundtrack(file) : undefined;
       appendPrepared(frames.map((frame, frameIndex) => ({
+        soundtrack: frameIndex === 0 ? soundtrack : undefined,
         data: frame.base64,
         mimeType: 'image/jpeg',
         label: `视频 ${file.name} 的关键帧 ${frameIndex + 1}/${frames.length}，时间 ${frame.timestamp} 秒`,

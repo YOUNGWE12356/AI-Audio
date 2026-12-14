@@ -20,6 +20,7 @@ export const ONLINE_SFX_BATCH_COMPANY_POINTS = 1;
 export const ONLINE_SFX_PRICING_VERSION = 'company-v2-online-sfx-batch';
 
 export type OnlineSfxItem = {
+  matchScore?: number; matchReason?: string;
   id: string; title: string; author: string; source: string; sourceUrl: string;
 };
 export type OnlineSfxCandidate = Omit<OnlineSfxItem, 'id'> & { previewUrl: string };

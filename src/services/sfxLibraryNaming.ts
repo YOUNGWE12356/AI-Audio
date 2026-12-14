@@ -1,6 +1,8 @@
 import { isBgmImportFileName, isUcsImportFileName } from './ucsNaming';
 
 export interface LibraryNamingSource {
+  originalFile?: File;
+  audioUrl?: string;
   id: string;
   name: string;
   fileName: string;

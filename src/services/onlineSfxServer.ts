@@ -1,3 +1,6 @@
+import { getGptTokenPricing } from './companyPointPricing';
+import { rankPreviews } from './sfxListeningRank';
+import { supportsDesignAudio } from './aiGateway';
 import { logEvent } from './safeLogging';
 import { uploadDirectory, type UploadDirectory } from './serverSecurity';
 import express from 'express';
@@ -704,7 +707,7 @@ export function createOnlineSfxRouter(options: {
         return res.set('Retry-After', '5').status(429).json({ code: 'SFX_SEARCH_BUSY', retryAfterMs: 5000, error: '搜索较频繁，请稍后重试。' });
       }
       if (options.reserve) {
-        releaseReservation = options.reserve(req, res, ONLINE_SFX_BATCH_COMPANY_POINTS) || undefined;
+        releaseReservation = options.reserve(req, res, ONLINE_SFX_BATCH_COMPANY_POINTS + (supportsDesignAudio() ? getGptTokenPricing('audio').minimumPointsPerRequest : 0)) || undefined;
         if (!releaseReservation) return;
       }
       searches.set(owner, Date.now()); searching++;
@@ -741,7 +744,11 @@ export function createOnlineSfxRouter(options: {
               ? '当前关键词暂时没有更多未展示的音效，请换一个关键词再试。'
               : '没有找到可采集的试听，可以补充声音来源或动作后再搜。' });
         }
-        const items = candidates.map(({ previewUrl, ...candidate }) => {
+        const ranking = new AbortController();
+        if (res.destroyed) ranking.abort();
+        res.once('close', () => ranking.abort());
+        const ordered = await rankPreviews(candidates, query, req.body.description, options.ffmpeg, downloadOnlineSfxPreview, ranking.signal);
+        const items = ordered.map(({ previewUrl, ...candidate }) => {
           const item = { ...candidate, id: randomUUID() };
           tickets.set(item.id, { item, previewUrl, owner, at: Date.now() });
           return item;

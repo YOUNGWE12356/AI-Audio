@@ -71,6 +71,20 @@ for (const cdn of [false, true]) test(`official MCP client (${cdn ? 'CDN' : 'loc
   let voiceCalls = 0, searchCalls = 0, sfxCalls = 0, batchSearchCalls = 0, batchSearchStatus = 200, sfxStatus = 200;
   const searchBatches = createSearchBillingBatches();
   let batchCharges = 0;
+  app.post('/api/ai/audio-analysis/review', (req, res) => {
+    const files = req.body.files.map((f: any) => Buffer.from(f.data, 'base64'));
+    res.json({ task: req.body.task, sizes: files.map((file: Buffer) => file.length), rates: files.map((file: Buffer) => file.readUInt32LE(24)) });
+  });
+  app.post('/api/ai/sfx-requirements', (req, res) => {
+    const [clip] = req.body.screenshot.soundtrack;
+    res.json({ status: 'completed', result: { start: clip.start, size: Buffer.from(clip.data, 'base64').length } });
+  });
+  app.post('/api/ai/audio-design', (req, res) => {
+    const reference = req.body.files[0];
+    const clip = Buffer.from(reference.data, 'base64');
+    res.json({ source: reference.audioMetrics.sourceName, duration: reference.audioMetrics.analyzedSeconds,
+      format: clip.toString('ascii', 8, 12), rate: clip.readUInt32LE(24), size: clip.length, nonSilent: clip.subarray(44).some(byte => byte !== 0) });
+  });
   app.post('/api/ai/sfx-batch/search-batches', (req, res) => res.json(searchBatches.create(currentUserId(), req.body.itemIds)));
   app.get('/api/usage/quota', (_req, res) => res.json({ owner: currentUserId(), remaining: 42 }));
   app.post('/api/ai/sfx-batch/search-query', (req, res) => {
@@ -150,6 +164,20 @@ for (const cdn of [false, true]) test(`official MCP client (${cdn ? 'CDN' : 'loc
   for (let i = 0; i < 48000; i++) wav.writeInt16LE(Math.round(Math.sin(i * 2 * Math.PI * 440 / 48000) * 10000), 44 + i * 2);
   const uploaded = jsonResult(await client.callTool({ name: 'upload_asset', arguments: { name: '测试.wav', base64: wav.toString('base64') } })).asset;
   assert.equal(uploaded.name, '测试.wav'); assert.equal(uploaded.duration, 1);
+  const design = jsonResult(await client.callTool({ name: 'audio_design', arguments: { assetIds: [uploaded.id], requirements: '参考音频设计' } }));
+  assert.equal(design.source, uploaded.name); assert.equal(design.duration, 1);
+  assert.equal(design.format, 'WAVE'); assert.equal(design.rate, 16000);
+  assert.equal(design.size, 32044); assert.equal(design.nonSilent, true);
+  const review = jsonResult(await client.callTool({ name:'review_audio', arguments:{ task:'compare', assetId:uploaded.id, comparisonAssetId:uploaded.id } }));
+  assert.equal(review.task, 'compare'); assert.deepEqual(review.sizes, [32044,32044]); assert.deepEqual(review.rates,[16000,16000]);
+  const env = { ...process.env };
+  try {
+    delete process.env.OPENAI_API_KEY; delete process.env.ARK_API_KEY;
+    process.env.TOKENHUB_API_KEY = 'fixture'; process.env.TOKENHUB_MODEL = 'ark/gpt-6.3-astra';
+    const requirements = jsonResult(await client.callTool({ name:'sound_requirements', arguments:{ audioAssetId:uploaded.id } }));
+    assert.equal(requirements.start,0); assert.equal(requirements.size,32044);
+  } finally { process.env = env; }
+  assert.ok((await other.callTool({name:'review_audio',arguments:{task:'mix',assetId:uploaded.id}})).isError);
   const fakeWav = jsonResult(await client.callTool({ name: 'upload_asset', arguments: { name: 'playlist.wav', base64: Buffer.from("ffconcat version 1.0\nfile '" + uploaded.url.split('/').at(-1) + "'\n").toString('base64') } })).asset;
   assert.ok((await client.callTool({ name: 'process_audio', arguments: { assetId: fakeWav.id, name: 'rejected.wav' } })).isError);
   const processed = jsonResult(await client.callTool({ name: 'process_audio', arguments: { assetId: uploaded.id, name: 'trim.wav', start: .2, duration: .3 } })).asset;

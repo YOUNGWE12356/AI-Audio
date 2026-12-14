@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import ListeningReview from './ListeningReview';
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { Loader2, AlertCircle, Sparkles } from 'lucide-react';
 import { HistoryItem } from '../types';
@@ -105,6 +106,7 @@ export default function SfxStudio({
           <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5 shadow-sm">
             <div className="space-y-2">
               <label htmlFor="standalone-sfx-prompt" className="text-xs font-bold text-slate-700 block uppercase tracking-wider">音效场景描述</label>
+            <ListeningReview task="sfx" context={standalonePrompt} apply={setStandalonePrompt} />
               <textarea
                 id="standalone-sfx-prompt"
                 disabled={standaloneLoading}

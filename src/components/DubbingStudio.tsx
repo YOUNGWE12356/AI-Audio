@@ -1,3 +1,4 @@
+import ListeningReview from './ListeningReview';
 import { createMediaUrl } from '../services/mediaClient';
 ﻿/**
  * @license
@@ -1941,6 +1942,7 @@ export default function DubbingStudio({
               </select>
               <p className="text-[10px] text-slate-400">自动识别台词语言；手动选择可固定发音语言，不会翻译台词。</p>
             </div>
+            <ListeningReview task="voice" context={standaloneVoicePrompt} apply={setStandaloneVoicePrompt} />
             {/* Dialogue textarea with dynamic bracket highlighting */}
             {ttsInputMode === 'single' && (
             <div className="space-y-2">
@@ -2106,6 +2108,7 @@ export default function DubbingStudio({
                 </div>
               )}
 
+              <ListeningReview task="voice" context={batchVoiceRawText} />
               <textarea
                 value={batchVoiceRawText}
                 onChange={(event) => setBatchVoiceRawText(event.target.value)}

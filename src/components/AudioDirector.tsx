@@ -413,7 +413,7 @@ export default function AudioDirector({
     if (selectedFiles && selectedFiles.length > 0) {
       const filesToProcess = Array.from(selectedFiles);
       if (filesToProcess.some(isPdfFile)) {
-        setError('暂不支持 PDF 分析，请上传图片或视频。');
+        setError('暂不支持 PDF 分析，请上传图片、视频或音频。');
         setPasteMessage(null);
         if (fileInputRef.current) fileInputRef.current.value = '';
         return;
@@ -441,7 +441,7 @@ export default function AudioDirector({
           : `file-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
         file,
         preview: URL.createObjectURL(file),
-        type: isAudioFile(file) ? file.type || 'audio/unknown' : file.type
+        type: isAudioFile(file) && !file.type.startsWith('audio/') ? 'audio/unknown' : file.type
       }));
       setFiles(prev => [...prev, ...newFiles]);
       setIsUploading(false);
@@ -584,7 +584,7 @@ export default function AudioDirector({
                   <Upload className="w-8 h-8 text-slate-400 group-hover:text-emerald-600 transition-colors" />
                   <p className="text-xs font-bold text-slate-700">拖拽文件到这里，或点击浏览</p>
                   <p className="text-[10px] text-slate-400">支持图片、视频和音频；视频/音频最大 100MB，图片最大 20MB；截图可直接粘贴</p>
-                  <p className="text-[10px] text-slate-400">音频先在本地检测参数（最长前 5 分钟），再由 GPT 解读与设计。</p>
+                  <p className="text-[10px] text-slate-400">参考音频在前 5 分钟内取样，最多上传 36 秒供模型听音。未启用听音时仅解读指标。</p>
                 </div>
               )}
             </div>
@@ -818,7 +818,7 @@ export default function AudioDirector({
 
             {/* Submit Action */}
             <div className="flex justify-end">
-              <PointCostHint kind="token" />
+              <PointCostHint kind={files.some(item => isAudioFile(item.file) || item.type.startsWith('video/')) ? 'token-audio' : 'token'} />
             </div>
             <button
               onClick={handleGenerate}
@@ -885,7 +885,7 @@ export default function AudioDirector({
               </div>
               <div className="space-y-1">
                 <p className="text-sm font-bold text-slate-700">尚未生成音频方案</p>
-                <p className="text-xs text-slate-500 max-w-sm mx-auto">上传游戏场景视频、画稿、参考音频或填写背景需求，生成音效与配乐方案；音频参考采用本地指标 + GPT 解读。</p>
+                <p className="text-xs text-slate-500 max-w-sm mx-auto">上传参考音频或画面，也可以只填写需求。选择音乐、音效或两者，生成设计方案。</p>
               </div>
               {onLoadDemo && (
                 <div className="pt-2 flex flex-col items-center gap-2">
@@ -913,15 +913,28 @@ export default function AudioDirector({
           {!loading && result && (
             <div className="space-y-5">
               {Boolean(result.audioAnalysisSources?.length) && (
-                <div className="rounded-xl border border-amber-100 bg-amber-50 p-4 text-xs leading-relaxed text-amber-800">
-                  <p className="font-bold">音频参考：本地指标 + GPT 解读，未直接听音</p>
-                  <p>风格、配器和 Suno 提示词是创作建议；不能据此确认原音频的具体乐器或声音事件。</p>
+                <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <h3 className="text-sm font-bold text-slate-800">参考音频分析</h3>
                   {result.audioAnalysisSources!.map((source, index) => (
-                    <p key={`${source.sourceName}-${index}`} className="mt-1 break-words">
-                      {source.sourceName} · 已检测 {source.analyzedSeconds.toFixed(1)} / {source.sourceDuration.toFixed(1)} 秒
+                    <p key={index} className="break-words text-xs leading-relaxed text-slate-500">
+                      {source.sourceName} · 已检测 {source.analyzedSeconds.toFixed(1)} / {source.sourceDuration.toFixed(1)} 秒 · {' '}
+                      {source.method === 'audio-preview-gpt' && source.previewSeconds
+                        ? <span className="font-semibold text-emerald-700">模型听音 {source.previewSeconds.toFixed(1)} 秒{source.analyzedSeconds > 36 && '（检测范围内首、中、尾各 12 秒）'}</span>
+                        : <span className="font-semibold text-amber-700">仅解读本地指标，未直接听音</span>}
                     </p>
                   ))}
-                </div>
+                  {result.referenceAnalysis && <p className="whitespace-pre-line text-sm leading-relaxed text-slate-700">{result.referenceAnalysis}</p>}
+                  {result.designBrief && <div className="space-y-2 border-t border-slate-100 pt-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-slate-800">设计文案</h3>
+                      <button type="button" onClick={() => copyToClipboard(result.designBrief!, 'design-brief')}
+                        className="flex items-center gap-1 rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100">
+                        <Copy className="h-3 w-3" />{copiedId === 'design-brief' ? '已复制文案' : '复制文案'}
+                      </button>
+                    </div>
+                    <p className="whitespace-pre-line text-sm leading-relaxed text-slate-700">{result.designBrief}</p>
+                  </div>}
+                </section>
               )}
               {/* Output Tabs Selection */}
               {hasSfxResult && hasMusicResult && <div className="bg-white border border-slate-200 p-1.5 rounded-xl flex shadow-sm">
