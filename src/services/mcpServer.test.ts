@@ -188,7 +188,7 @@ for (const cdn of [false, true]) test(`official MCP client (${cdn ? 'CDN' : 'loc
     const metadata = jsonResult(await client.callTool({ name: 'ucs_metadata', arguments: {
       items: [{ id: 'card', assetId: uploaded.id, originalName: '卡牌翻转 01.wav' }],
     } }));
-    assert.equal(metadata.items[0].fileName, 'UIMvmt_Card_Flip_01.wav');
+    assert.equal(metadata.items[0].fileName, 'Sfx_Card_Flip_01.wav');
     const requirements = jsonResult(await client.callTool({ name:'sound_requirements', arguments:{ audioAssetId:uploaded.id } }));
     assert.equal(requirements.start,0); assert.equal(requirements.size,32044);
   } finally { process.env = env; }

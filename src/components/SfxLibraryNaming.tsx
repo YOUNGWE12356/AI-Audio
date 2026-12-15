@@ -1,7 +1,7 @@
 import { prepareSoundtrack } from '../services/soundtrackClient';
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Check, RefreshCw, Sparkles } from 'lucide-react';
-import { normalizeLibrarySpacing } from '../services/ucsNaming';
+import { normalizeLibraryFileName, normalizeLibrarySpacing } from '../services/ucsNaming';
 import { optimizeImportMetadata } from '../services/aiService';
 import {
   needsLibraryNaming,
@@ -9,7 +9,13 @@ import {
   type LibraryNamingChange,
 } from '../services/sfxLibraryNaming';
 
-type Suggestion = LibraryNamingChange & { originalFileName: string };
+type Suggestion = LibraryNamingChange & { originalFileName: string; category: string; edited?: boolean };
+
+function suggestedFileName(source: LibraryNamingSource, suggestion: Suggestion) {
+  if (suggestion.edited) return suggestion.fileName;
+  const category = source.useDetectedCategory ? suggestion.category : source.category;
+  return normalizeLibraryFileName(suggestion.fileName, source.fileName, category) ?? suggestion.fileName;
+}
 interface Props {
   sources: LibraryNamingSource[];
   onApply: (changes: LibraryNamingChange[]) => void | Promise<void>;
@@ -47,7 +53,10 @@ function useNaming({ sources, onApply, onBusyChange, disabled = false }: Omit<Pr
   const suggestedIds = new Set(currentSuggestions.map(source => source.id));
   const pending = candidates.filter(source => !suggestedIds.has(source.id));
   const hasPendingErrors = pending.some(source => Boolean(errors[source.id]));
-  const changes = currentSuggestions.map(source => suggestions[source.id]);
+  const changes = currentSuggestions.map(source => {
+    const suggestion = suggestions[source.id];
+    return { ...suggestion, fileName: suggestedFileName(source, suggestion) };
+  });
   const locked = disabled || busy || applying;
 
   const generate = async () => {
@@ -89,7 +98,7 @@ function useNaming({ sources, onApply, onBusyChange, disabled = false }: Omit<Pr
               const item = byId.get(source.id);
               if (item?.fileName) next[source.id] = {
                 id: source.id, fileName: normalizeLibrarySpacing(item.fileName), name: item.name, tags: item.tags,
-                originalFileName: source.fileName,
+                originalFileName: source.fileName, category: item.category,
               };
             });
             return next;
@@ -193,7 +202,7 @@ export function SfxLibraryNamingControls() {
           </button>
         </>}
       </div>
-      <p className="text-[11px] text-slate-500">默认保留原名。GPT 分批听音，每份最多 36 秒，按听音计费。命名建议以简短关键词为主，确认应用时空格自动转为下划线。</p>
+      <p className="text-[11px] text-slate-500">默认保留原名。GPT 分批听音，每份最多 36 秒，按听音计费。音效用 Sfx，音乐用 Bgm，环境用 Amb。确认应用时空格自动转为下划线。</p>
       <p className="text-[11px] text-slate-500">已勾选 {naming.selected.length} 个 · 待生成 {naming.pending.length} 个 · 已有建议 {naming.changes.length} 个</p>
       {naming.notice && <p role="status" className="text-xs text-emerald-700">{naming.notice}</p>}
       {naming.error && <p role="alert" className="text-xs text-rose-600">{naming.error}</p>}
@@ -220,11 +229,11 @@ export function SfxLibraryNamingSuggestion({ id }: { id: string }) {
     <div className="mt-1.5 space-y-1">
       {visible ? <>
         <label className="block text-[10px] font-bold text-emerald-700" htmlFor={`naming-suggestion-${id}`}>AI 建议（未应用）</label>
-        <input id={`naming-suggestion-${id}`} aria-label={`建议文件名 ${source.fileName}`} type="text" value={suggestion.fileName} disabled={naming.locked}
+        <input id={`naming-suggestion-${id}`} aria-label={`建议文件名 ${source.fileName}`} type="text" value={suggestedFileName(source, suggestion)} disabled={naming.locked}
           onChange={event => {
             const fileName = event.target.value;
             naming.setError('');
-            naming.setSuggestions(current => ({ ...current, [id]: { ...current[id], fileName } }));
+            naming.setSuggestions(current => ({ ...current, [id]: { ...current[id], fileName, edited: true } }));
           }}
           className="w-full min-w-[180px] rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1.5 font-mono text-[11px] text-emerald-800 outline-none focus:border-emerald-500" />
       </> : <p className="text-[10px] text-slate-400">{naming.mode === 'smart' && !needsLibraryNaming(source) ? '符合规范，保留原名' : '未生成建议，保留原名'}</p>}

@@ -55,7 +55,7 @@ const TOOL_LABELS: Record<string, string> = {
   transcribe_speech: '识别语音文本', change_voice: '转换声音', translate_dubbing: '制作跨语种配音', cloud_isolation: '分离人声',
   audio_to_midi: '转换MIDI', clone_voice: '本地音色克隆', local_voice_conversion: '本地声音转换', semantic_audio_analysis: 'GPT 深度听音', review_audio: 'GPT 参考听音与质检',
   local_separation: '本地分离音轨', process_audio: '处理音频', measure_audio: '测量音频', analyze_music_metrics: '分析节奏、调性与调式',
-  mix_timeline: '对齐时间线并混音导出', rename_files: '批量命名文件', ucs_metadata: '规范UCS命名', library_search: '搜索音效库',
+  mix_timeline: '对齐时间线并混音导出', rename_files: '批量命名文件', ucs_metadata: '音效库自动命名', library_search: '搜索音效库',
   library_get_files: '读取音效库素材', library_import: '归档音效库', library_categories: '读取音效分类', package_files: '打包文件',
   save_report: '保存分析结果', open_module: '打开功能', ask_user: '等待必要信息', finish_task: '核对并交付结果',
   clone_dialogue: '制作多角色配音', export_timeline_stems: '导出各条音轨', library_edit_metadata: '更新音效库信息',

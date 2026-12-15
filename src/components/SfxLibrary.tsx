@@ -69,6 +69,7 @@ import { summarizeSfxLibrarySize } from '../utils/sfxLibrarySize';
 import { LibraryRevisionConflict, SfxLibrarySync, type LibrarySnapshot, type LibrarySyncStatus } from '../services/sfxLibrarySync';
 
 interface ImportItem {
+  useDetectedCategory?: boolean;
   id: string;
   originalFile: File;
   relativePath?: string;
@@ -155,6 +156,7 @@ type FolderContextMenuState = {
 };
 
 type ImportTarget = {
+  useDetectedCategory?: boolean;
   category: string;
   subcategory: string;
   childCategory: string;
@@ -2173,6 +2175,7 @@ export default function SfxLibrary({ active, assistantSearchQuery = '', assistan
       ? batchSubCategory
       : (batchGroup.subCategories[0]?.name || '');
     return {
+      useDetectedCategory: true,
       category: batchGroup.name,
       subcategory: batchSubcategory,
       childCategory: batchGroup.subCategories.find(sub => sub.name === batchSubcategory)
@@ -2186,6 +2189,7 @@ export default function SfxLibrary({ active, assistantSearchQuery = '', assistan
     setBatchChildCategory(target.childCategory);
     setImportItems(prev => prev.map(item => item.status === 'success' || item.status === 'saving' ? item : ({
       ...item,
+      useDetectedCategory: false,
       category: target.category,
       subcategory: target.subcategory,
       childCategory: target.childCategory,
@@ -2220,6 +2224,7 @@ export default function SfxLibrary({ active, assistantSearchQuery = '', assistan
     if (!batchMainCategory) return;
     const updatedItems = importItems.map(item => item.status === 'success' || item.status === 'saving' ? item : ({
         ...item,
+        useDetectedCategory: false,
         category: batchMainCategory,
         subcategory: batchSubCategory,
         childCategory: batchChildCategory,
@@ -2921,6 +2926,7 @@ export default function SfxLibrary({ active, assistantSearchQuery = '', assistan
     setIsImportModalOpen(true);
     setIsAnalyzing(true);
     const importTarget = getImportTarget();
+    const useDetectedCategory = !importTarget || !!importTarget.useDetectedCategory;
     if (importTarget) {
       setBatchMainCategory(importTarget.category);
       setBatchSubCategory(importTarget.subcategory);
@@ -2952,11 +2958,8 @@ export default function SfxLibrary({ active, assistantSearchQuery = '', assistan
           });
           return {
             ...analyzed,
-            ...(importTarget ? {
-              category: importTarget.category,
-              subcategory: importTarget.subcategory,
-              childCategory: importTarget.childCategory,
-            } : {}),
+            ...importTarget,
+            useDetectedCategory,
             duration: parseFloat(duration.toFixed(2))
           };
         })
@@ -2966,14 +2969,7 @@ export default function SfxLibrary({ active, assistantSearchQuery = '', assistan
       console.error("Error processing import files:", err);
       const items = audioFiles.map(file => {
         const analyzed = analyzeSingleFile(file);
-        return importTarget
-          ? {
-              ...analyzed,
-              category: importTarget.category,
-              subcategory: importTarget.subcategory,
-              childCategory: importTarget.childCategory,
-            }
-          : analyzed;
+        return { ...analyzed, ...importTarget, useDetectedCategory };
       });
       setImportItems(items);
     } finally {
@@ -5044,6 +5040,7 @@ export default function SfxLibrary({ active, assistantSearchQuery = '', assistan
                                 value={item.category}
                                 onChange={(e) => {
                                   const updated = [...importItems];
+                                  updated[index].useDetectedCategory = false;
                                   updated[index].category = e.target.value;
                                   // Automatically assign the first subcategory from the new group
                                   const group = categories.find(g => g.name === e.target.value);

@@ -49,7 +49,7 @@
 | 裁剪、压缩、格式、音量、响度、变速、移调、淡化、降噪、提取视频音轨 | `process_audio` |
 | 响度测量、BPM/调式信号估算、原生听音分析及质检 | `measure_audio`, `analyze_music_metrics`, `analyze_audio`, `semantic_audio_analysis`, `review_audio` |
 | 时间线混音、音视频导出、分轨导出 | `mix_timeline`, `export_timeline_stems` |
-| 音乐分析命名、UCS元数据、重命名副本 | `music_analysis_naming`, `ucs_metadata`, `rename_files` |
+| 音乐分析命名、音效库自动命名、重命名副本 | `music_analysis_naming`, `ucs_metadata`, `rename_files` |
 | 音效库搜索、读取、分类、上传与元数据修改 | `library_search`, `library_get_files`, `library_categories`, `library_import`, `library_edit_metadata` |
 | 文件上传/分块读取、文档/截图读取、报告与ZIP打包 | `upload_asset`, `read_asset`, `read_document`, `image_ocr`, `save_report`, `package_files` |
 | 能力、额度与后台任务 | `inspect_tools`, `inspect_assets`, `engine_status`, `start_audio_job`, `get_audio_job`, `cancel_audio_job` |
@@ -82,7 +82,7 @@ curl --fail -H "Authorization: Bearer <个人令牌>" \
 
 使用 `review_audio` 时传入 `assetId` 和 `task`，可选 `comparisonAssetId` 与 `context`。任务包含 `music`、`sfx`、`voice`、`mix`、`compare`、`midi`、`stems`、`transcript`、`library`。每份样本从前 5 分钟取最多 36 秒，结果含 `coverage`、`summary`、`findings`、`prompt` 和 `englishPrompt`。库内相似音另返回 `matches`，候选听音另计。分析依据为 `audio` 表示模型收到了原声，`metrics` 表示仅解读指标。配音核对请在 `context` 中提供原稿。
 
-`sound_requirements` 可传 `audioAssetId`、`videoAssetId` 或 `imageAssetId` 之一。UCS 听音命名请为同批每个 `ucs_metadata.items[]` 提供 `assetId`，每批最多 10 份。省略素材时仅处理名称。
+`sound_requirements` 可传 `audioAssetId`、`videoAssetId` 或 `imageAssetId` 之一。音效库命名按类别使用 `Sfx_`（音效）、`Bgm_`（音乐）、`Amb_`（环境），单词和编号用下划线连接，保留原扩展名。听音命名请为同批每个 `ucs_metadata.items[]` 提供 `assetId`，每批最多 10 份。省略素材时仅处理名称。
 
 视频分析结合带时间戳的画面与可用原声。概览取最多 36 秒，长视频取首、中、尾各 12 秒，视频声音制作分段音效与字幕任务读取相应时段。缺少音轨时保留画面分析。分段任务按实际请求次数和用量计费。
 

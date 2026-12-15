@@ -1,7 +1,8 @@
-import { isBgmImportFileName, isUcsImportFileName } from './ucsNaming';
+import { normalizeLibraryFileName } from './ucsNaming';
 
 export interface LibraryNamingSource {
   originalFile?: File;
+  useDetectedCategory?: boolean;
   audioUrl?: string;
   id: string;
   name: string;
@@ -22,11 +23,11 @@ export interface LibraryNamingChange {
   tags: string[];
 }
 
-export const needsLibraryNaming = (source: LibraryNamingSource) => (
-  source.category === '全部音乐'
-    ? !isBgmImportFileName(source.fileName, source.fileName)
-    : !isUcsImportFileName(source.fileName, source.fileName)
-);
+// A fallback folder in the import dialog conveys no information about the audio.
+export function needsLibraryNaming(source: LibraryNamingSource) {
+  const { fileName } = source;
+  return normalizeLibraryFileName(fileName, fileName, source.useDetectedCategory ? undefined : source.category) !== fileName;
+}
 
 const nameKey = (source: LibraryNamingSource, fileName: string) => JSON.stringify([
   source.category, source.subcategory || '', source.childCategory || '',

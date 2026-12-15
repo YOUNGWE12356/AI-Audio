@@ -43,7 +43,7 @@ export const ASSISTANT_TOOL_PAGES: Record<string, Destination> = {
   audio_to_midi: { workspace: 'audio-tools', title: '音频转 MIDI', tab: 'midi' },
   cloud_isolation: { workspace: 'audio-tools', title: '云端人声分离', tab: 'isolation' },
   rename_files: { workspace: 'audio-tools', title: '批量重命名', tab: 'renamer' },
-  ucs_metadata: { workspace: 'audio-tools', title: '规范 UCS 命名', tab: 'renamer' },
+  ucs_metadata: { workspace: 'audio-tools', title: '音效库自动命名', tab: 'renamer' },
   mix_timeline: { workspace: 'audio-tools', title: '混合音频轨道', tab: 'workstation' },
   export_timeline_stems: { workspace: 'audio-tools', title: '导出时间线分轨', tab: 'workstation' },
   library_search: { workspace: 'sfx-library', title: '搜索音效库' },

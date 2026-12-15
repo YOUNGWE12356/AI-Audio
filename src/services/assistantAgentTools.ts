@@ -189,7 +189,7 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
     if (!a.mimeType.startsWith('image/')) throw new Error('请选择截图。');
     return c.request('/api/ai/batch-voice-image-ocr', { image: { mimeType: a.mimeType, data: (await fs.readFile(c.filePath(a))).toString('base64'), fileName: a.name } });
   });
-  add('sound_requirements', '生成音效/配音需求表。默认通用游戏音效模板，使用直观的英文对象/动作命名（如 Sfx_Book_Drop），不添加音效库的 UCS 分类代码。可输入文字、截图、音频或视频，返回结构化表。',
+  add('sound_requirements', '生成音效/配音需求表。默认通用游戏音效模板，使用直观的英文对象/动作命名（如 Sfx_Book_Drop），不添加 UCS 分类代码。可输入文字、截图、音频或视频，返回结构化表。',
     { inputText: str, imageAssetId: str, audioAssetId: str, videoAssetId: str, templateType: choice('game_sfx_general', 'game_sfx_middleware', 'voiceover_general', 'voiceover_multilang'), projectName: str }, [], async a => {
       let screenshot: any = null;
       if (a.audioAssetId) {
@@ -411,7 +411,7 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
       if (!project.clips.every((clip: Args) => allowedUrls.has(clip.audioUrl))) throw new Error('工程引用了当前任务以外的文件。');
       return ingest(await c.request('/api/audio/export-stems', { clips: project.clips.map((clip: Args) => ({ ...clip, volume: Math.min(1, (clip.volume ?? .8) / .8) })), tracks: project.tracks, audioFormat: a.audioFormat || 'wav', channelMode: 'stereo', timelineDuration: project.videoDuration }), `${project.name}_分轨`);
     });
-  add('rename_files', '批量重命名副本，保留扩展名；优先沿用源序号。每个输入对应一个最终名称，可结合UCS优化结果；不覆盖原文件。',
+  add('rename_files', '批量重命名副本，保留扩展名；优先沿用源序号。每个输入对应一个最终名称，可结合音效库命名建议；不覆盖原文件。',
     { items: { type: 'array', items: object({ assetId: str, name: str }, ['assetId', 'name']) } }, ['items'], async a => {
       const assets = [];
       for (const item of a.items || []) {
@@ -421,7 +421,7 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
       }
       return { assets };
     });
-  add('ucs_metadata', '按中文含义生成专业UCS命名及分类。每项提供 assetId 即原生听音，未提供仅分析文件名。originalName包括原扩展名。',
+  add('ucs_metadata', '音效库自动命名及分类。音效用 Sfx_，音乐用 Bgm_，环境用 Amb_，关键词用下划线连接。每项提供 assetId 即原生听音，未提供仅分析文件名。originalName包括原扩展名。',
     { items: { type: 'array', items: object({ id: str, assetId: str, originalName: str, path: str, size: str, type: str }, ['id', 'originalName']) } }, ['items'],
     async a => {
       const items = [];

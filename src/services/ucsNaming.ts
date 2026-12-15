@@ -30,6 +30,31 @@ export const normalizeLibrarySpacing = (value: string) => value.trim()
   .replace(/[\s_]+/gu, '_')
   .replace(/_(\.[a-z0-9]+)$/i, '$1');
 
+function libraryPrefix(category: string) {
+  if (category === '全部音乐') return 'Bgm';
+  if (category === '环境与声景') return 'Amb';
+  return 'Sfx';
+}
+
+// Both callers use the classified type, even when a model returns a legacy CatID.
+export function normalizeLibraryFileName(value: string, originalName: string, category?: string) {
+  const extension = originalName.match(AUDIO_EXTENSION)?.[0];
+  const candidate = normalizeLibrarySpacing(value);
+  if (!extension || !candidate.toLowerCase().endsWith(extension.toLowerCase())) return null;
+  const words = candidate.slice(0, -extension.length).split('_');
+  const prefix = category === undefined ? words[0] : libraryPrefix(category);
+  if (!/^(Sfx|Bgm|Amb)$/.test(prefix)) return null;
+  // Mixed-case CatIDs are distinctive. Keep ordinary terms such as Rain, Wind and Beep.
+  while (words.length) {
+    const legacy = catIdByLowercase.get(words[0].toLowerCase());
+    if (!/^(?:sfx|bgm|amb)$/i.test(words[0]) && !(legacy && /[a-z]/.test(legacy))) break;
+    words.shift();
+  }
+  if (!words.length || words.some(word => !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(word))
+    || /^(?:asset|audio|sound|unknown|untitled)$/i.test(words[0])) return null;
+  return [prefix, ...words].join('_') + extension;
+}
+
 export const normalizeUcsImportFileName = (value: unknown, originalName: string): string | null => {
   const extension = originalName.match(AUDIO_EXTENSION)?.[0];
   if (!extension || typeof value !== 'string') return null;
