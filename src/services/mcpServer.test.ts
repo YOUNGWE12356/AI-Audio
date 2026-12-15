@@ -10,6 +10,7 @@ import ffmpeg from 'ffmpeg-static';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createMcpAccess, createMcpAccessRouter, isMcpApiAllowed } from './mcpAccess';
+import { optimizeImportMetadata } from './aiService';
 import { createAudioMcp } from './mcpServer';
 import { createSearchBillingBatches } from './searchBillingBatches';
 import { createServerSecurity, currentUserId, currentUploadDirectory } from './serverSecurity';
@@ -64,13 +65,22 @@ for (const cdn of [false, true]) test(`official MCP client (${cdn ? 'CDN' : 'loc
   const access = createMcpAccess(path.join(dir, 'mcp'));
   const security = createServerSecurity({ privateRoot: path.join(dir, 'private'), uploadRoot: storage?.cacheRoot, machineIdentity: access.authenticate,
     env: { APP_ORIGIN: origin, AUTH_USERS_JSON: JSON.stringify([{ id: 'alice', displayName: 'alice', passwordHash }]) } });
-  const app = express(); app.use('/auth', security.router); app.use(security.authenticate); app.use(security.resourceLimits); app.use(express.json({ limit: '15mb' }));
+  const app = express();
+  app.post('/fixture/responses', express.json({ limit: '1mb' }), (req, res) => {
+    const heard = req.body.input[0].content.some((part: any) => part.type === 'input_audio');
+    const item = { id: 'card', name: '卡牌翻转', fileName: 'UIMvmt_Card Flip 01.wav', category: '系统与界面', tags: ['卡牌'] };
+    res.json({ output_text: JSON.stringify({ items: heard ? [item] : [] }) });
+  });
+  app.use('/auth', security.router); app.use(security.authenticate); app.use(security.resourceLimits); app.use(express.json({ limit: '15mb' }));
   if (storage) app.use(storage.middleware(currentUserId));
   app.use('/api/mcp/access', createMcpAccessRouter(access, security.adminExpiresAt));
   app.use(createAudioMcp({ directory: path.join(dir, 'workspaces'), origin, access, ffmpeg: ffmpeg! }));
   let voiceCalls = 0, searchCalls = 0, sfxCalls = 0, batchSearchCalls = 0, batchSearchStatus = 200, sfxStatus = 200;
   const searchBatches = createSearchBillingBatches();
   let batchCharges = 0;
+  app.post('/api/ai/optimize-metadata', async (req, res) => {
+    res.json({ items: await optimizeImportMetadata(req.body.items) });
+  });
   app.post('/api/ai/audio-analysis/review', (req, res) => {
     const files = req.body.files.map((f: any) => Buffer.from(f.data, 'base64'));
     res.json({ task: req.body.task, sizes: files.map((file: Buffer) => file.length), rates: files.map((file: Buffer) => file.readUInt32LE(24)) });
@@ -174,6 +184,11 @@ for (const cdn of [false, true]) test(`official MCP client (${cdn ? 'CDN' : 'loc
   try {
     delete process.env.OPENAI_API_KEY; delete process.env.ARK_API_KEY;
     process.env.TOKENHUB_API_KEY = 'fixture'; process.env.TOKENHUB_MODEL = 'ark/gpt-6.3-astra';
+    process.env.TOKENHUB_BASE_URL = base + '/fixture';
+    const metadata = jsonResult(await client.callTool({ name: 'ucs_metadata', arguments: {
+      items: [{ id: 'card', assetId: uploaded.id, originalName: '卡牌翻转 01.wav' }],
+    } }));
+    assert.equal(metadata.items[0].fileName, 'UIMvmt_Card_Flip_01.wav');
     const requirements = jsonResult(await client.callTool({ name:'sound_requirements', arguments:{ audioAssetId:uploaded.id } }));
     assert.equal(requirements.start,0); assert.equal(requirements.size,32044);
   } finally { process.env = env; }

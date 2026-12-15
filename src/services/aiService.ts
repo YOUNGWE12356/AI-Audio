@@ -4,7 +4,7 @@ import { generateAiContent, SchemaType, ThinkingLevel, supportsDesignAudio } fro
 import { setClientIdentityHeader } from './clientIdentity';
 import { normalizeAudioDesignSfxSchemes } from '../utils/audioDesignNaming';
 import { AUDIO_METRICS_MIME, AUDIO_EVIDENCE_RULES, validateAudioEvidence, type AudioMetricEvidence } from '../utils/audioEvidence';
-import { isBgmImportFileName, normalizeRequirementEngineeringNames, normalizeUcsImportFileName, UCS_CATALOG_PROMPT, UCS_CATALOG_VERSION } from './ucsNaming';
+import { isBgmImportFileName, normalizeLibrarySpacing, normalizeRequirementEngineeringNames, normalizeUcsImportFileName, UCS_CATALOG_PROMPT, UCS_CATALOG_VERSION } from './ucsNaming';
 import { generateRequirementsInBackground } from './sfxRequirementsClient';
 import { simplifyRequirementNames } from './requirementNames';
 import { generateAudioDesignInBackground } from './audioDesignJobsClient';
@@ -1842,8 +1842,9 @@ export async function optimizeImportMetadata(
        - "系统与界面" 对应的子类："UI 反馈", "胜利奖励", "警报失败"
        - "全部音乐" 对应的子类："史诗交响", "赛博电子", "国风仙侠", "日常休闲", "战斗热血", "惊悚悬疑"
     3. **工程化文件命名 (fileName)**：
-       - 音效使用 UCS ${UCS_CATALOG_VERSION} 类别前缀命名 \`CatID_FXName.原扩展名\`，例如 \`UIClick_Confirm Button.wav\`、\`FOLYFeet_Grass Footstep 01.ogg\`。CatID 必须从下面的目录逐字选取，保留精确大小写；FXName 用英文表达原始文件名中的声音对象、动作、材质，不含下划线。不能输出 \`sfx_\`、编造 CatID 或笼统的 Asset/Sound 占位名。
-       - 仅同一基本音效的不同样本才保留原有编号或在 FXName 末尾用空格添加编号；不要无理由给每个文件编号。
+       - 所有文件名禁止空格。分类码、英文单词和编号之间只用单个下划线分隔。音效使用 UCS ${UCS_CATALOG_VERSION} 的 CatID_FXName.原扩展名，CatID 必须从目录逐字选取，保留大小写。禁止添加 sfx_、编造 CatID 或使用 Asset/Sound 占位名。
+       - FXName 优先用 1–2 个英文词表达核心用途或对象与动作，必要时用第 3 个词区分。不要重复分类信息，把音色、情绪和修饰词放入标签。例如卡牌翻转用 UIMvmt_Card_Flip.mp3，回答错误用 UIAlert_Wrong.mp3，结算胜利用 MUSCStngr_Victory.mp3，卡牌放置错误用 UIAlert_Card_Place_Error.mp3。
+       - 保留原有样本编号和变体差异，避免同名，例如 FOLYFeet_Grass_Walk_01.ogg。仅同一音效的多个样本需要区分时才补编号。
        - UCS 只用于音效，不用于音乐。音乐使用 \`Bgm_[SceneOrStyle]_[Description].原扩展名\`，不要加 UCS CatID。
        - 扩展名必须和每个原始文件一致；没有提供 CreatorID/SourceID 时不要编造。
        - UCS 分类目录 (CatID:Category/SubCategory)：${UCS_CATALOG_PROMPT}
@@ -1894,10 +1895,9 @@ export async function optimizeImportMetadata(
       const result = byId.get(source.id);
       if (!result || duplicates.has(source.id) || typeof result.name !== 'string' || !result.name.trim()
         || typeof result.fileName !== 'string' || !Array.isArray(result.tags) || !validCategories.has(result.category)) continue;
-      const fileName = result.category === '全部音乐'
-        ? (isBgmImportFileName(result.fileName, source.originalName) ? result.fileName : null)
-        : normalizeUcsImportFileName(result.fileName, source.originalName);
-      if (!fileName) continue;
+      const music = result.category === '全部音乐';
+      const fileName = music ? normalizeLibrarySpacing(result.fileName) : normalizeUcsImportFileName(result.fileName, source.originalName);
+      if (!fileName || (music && !isBgmImportFileName(fileName, source.originalName))) continue;
       accepted.set(source.id, { id: source.id, fileName, name: result.name.trim(), category: result.category,
         subcategory: typeof result.subcategory === 'string' ? result.subcategory : undefined,
         tags: result.tags.filter(tag => typeof tag === 'string') });

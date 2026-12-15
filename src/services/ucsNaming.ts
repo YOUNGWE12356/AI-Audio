@@ -25,14 +25,21 @@ export const normalizeUcsSfxFilename = (value: unknown): string | null => {
 
 const AUDIO_EXTENSION = /\.(wav|mp3|ogg|flac|m4a|aac)$/i;
 
+// Library engineering names use one separator between words, including sample numbers.
+export const normalizeLibrarySpacing = (value: string) => value.trim()
+  .replace(/[\s_]+/gu, '_')
+  .replace(/_(\.[a-z0-9]+)$/i, '$1');
+
 export const normalizeUcsImportFileName = (value: unknown, originalName: string): string | null => {
   const extension = originalName.match(AUDIO_EXTENSION)?.[0];
   if (!extension || typeof value !== 'string') return null;
-  const candidate = value.trim();
+  const candidate = normalizeLibrarySpacing(value);
   if (candidate.match(AUDIO_EXTENSION)?.[0].toLowerCase() !== extension.toLowerCase()) return null;
-  const normalized = normalizeUcsSfxFilename(candidate.slice(0, -extension.length));
-  if (!normalized || /^(?:asset|audio|sound|unknown|untitled)(?:\s|$)/i.test(normalized.split('_')[1])) return null;
-  return `${normalized}${extension}`;
+  const [category, ...words] = candidate.slice(0, -extension.length).split('_');
+  const catId = catIdByLowercase.get(category.toLowerCase());
+  if (!catId || !words.length || words.some(word => !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(word))
+    || /^(?:asset|audio|sound|unknown|untitled)$/i.test(words[0])) return null;
+  return [catId, ...words].join('_') + extension;
 };
 
 export const isUcsImportFileName = (value: string, originalName: string) => (
@@ -84,7 +91,6 @@ export const normalizeUcsRequirementItems = (items: Record<string, unknown>[], t
     const [category, ...description] = candidate.split('_');
     const catId = catIdByLowercase.get(category.toLowerCase());
     const fxName = description.join('_').trim().replace(/\s+/gu, '_');
-    // Unlike bare UCS library names, engineering FXName words use underscores.
     if (!catId || !/^[A-Za-z0-9][A-Za-z0-9-]*(?:_[A-Za-z0-9-]+)*$/.test(fxName)) {
       invalid.push(index + 1);
       return item;

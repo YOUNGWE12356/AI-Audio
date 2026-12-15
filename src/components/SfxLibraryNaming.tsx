@@ -1,6 +1,7 @@
 import { prepareSoundtrack } from '../services/soundtrackClient';
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Check, RefreshCw, Sparkles } from 'lucide-react';
+import { normalizeLibrarySpacing } from '../services/ucsNaming';
 import { optimizeImportMetadata } from '../services/aiService';
 import {
   needsLibraryNaming,
@@ -87,7 +88,7 @@ function useNaming({ sources, onApply, onBusyChange, disabled = false }: Omit<Pr
             batch.forEach(source => {
               const item = byId.get(source.id);
               if (item?.fileName) next[source.id] = {
-                id: source.id, fileName: item.fileName, name: item.name, tags: item.tags,
+                id: source.id, fileName: normalizeLibrarySpacing(item.fileName), name: item.name, tags: item.tags,
                 originalFileName: source.fileName,
               };
             });
@@ -125,7 +126,7 @@ function useNaming({ sources, onApply, onBusyChange, disabled = false }: Omit<Pr
     setApplying(true);
     setError('');
     try {
-      await onApply(changes.map(({ id, name, fileName, tags }) => ({ id, name, fileName: fileName.trim(), tags })));
+      await onApply(changes.map(({ id, name, fileName, tags }) => ({ id, name, fileName: normalizeLibrarySpacing(fileName), tags })));
       if (active.current) {
         setSuggestions({});
         setErrors({});
@@ -192,7 +193,7 @@ export function SfxLibraryNamingControls() {
           </button>
         </>}
       </div>
-      <p className="text-[11px] text-slate-500">默认保留原名；点击“生成命名建议”后 GPT 分批听音，每份最多 36 秒，按听音计费，建议显示在下方对应文件中，确认后应用。</p>
+      <p className="text-[11px] text-slate-500">默认保留原名。GPT 分批听音，每份最多 36 秒，按听音计费。命名建议以简短关键词为主，确认应用时空格自动转为下划线。</p>
       <p className="text-[11px] text-slate-500">已勾选 {naming.selected.length} 个 · 待生成 {naming.pending.length} 个 · 已有建议 {naming.changes.length} 个</p>
       {naming.notice && <p role="status" className="text-xs text-emerald-700">{naming.notice}</p>}
       {naming.error && <p role="alert" className="text-xs text-rose-600">{naming.error}</p>}

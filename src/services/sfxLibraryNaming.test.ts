@@ -14,7 +14,7 @@ const inputs = Array.from({ length: 11 }, (_, index) => ({
 const suggestions = inputs.map(({ id }, index) => ({
   id,
   name: `点击反馈 ${index + 1}`,
-  fileName: `UIClick_Card ${index + 1}.mp3`,
+  fileName: `UIClick_Card_${index + 1}.mp3`,
   category: '系统与界面',
   subcategory: 'UI 反馈',
   tags: ['点击'],
@@ -51,6 +51,21 @@ test('library AI naming repairs only the invalid entry and retains valid suggest
       assert.deepEqual(result, outcome === 'repaired' ? suggestions : suggestions.slice(0, -1));
     });
   }
+
+  await t.test('short names keep display text intact and normalize music and effects in one request', async t => {
+    const fetch = t.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
+      const { input } = JSON.parse(String(options.body));
+      assert.match(input, /禁止空格/);
+      assert.match(input, /UIMvmt_Card_Flip/);
+      return reply([{ ...suggestions[0], fileName: 'UIMvmt_Card  Flip.mp3' },
+        { ...suggestions[1], category: '全部音乐', fileName: 'Bgm_Battle Theme_Loop.mp3' }]);
+    });
+    const result = await optimizeImportMetadata(inputs.slice(0, 2));
+    assert.equal(fetch.mock.callCount(), 1);
+    assert.deepEqual(result.map(item => item.fileName), ['UIMvmt_Card_Flip.mp3', 'Bgm_Battle_Theme_Loop.mp3']);
+    assert.equal(result[0].name, suggestions[0].name);
+    assert.deepEqual(result[0].tags, suggestions[0].tags);
+  });
 
   await t.test('no valid suggestions exposes a retryable message', async t => {
     t.mock.method(globalThis, 'fetch', async () => reply([{ ...suggestions[0], fileName: 'invalid.wav' }]));

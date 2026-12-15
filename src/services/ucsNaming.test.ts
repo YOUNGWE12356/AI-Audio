@@ -26,6 +26,20 @@ test('import names preserve the source audio extension and reject placeholder na
   assert.equal(isBgmImportFileName('Bgm_Battle_Loop.wav', '战斗音乐.mp3'), false);
 });
 
+test('library suggestions normalize mixed whitespace and accept compact names in smart mode', () => {
+  const normalized = 'UIMvmt_Card_Flip_01.MP3';
+  for (const value of ['uimvmt_Card Flip 01.mp3', ' UIMvmt _ Card\t\u3000Flip__ 01 .mp3 ', normalized]) {
+    assert.equal(normalizeUcsImportFileName(value, '卡牌翻转 01.MP3'), normalized);
+  }
+  assert.equal(isUcsImportFileName(normalized, normalized), true);
+  assert.equal(isUcsImportFileName('UIMvmt_Card_Flip.mp3', '卡牌翻转.mp3'), true);
+  assert.equal(isUcsImportFileName('UIMvmt_Card Flip.mp3', '卡牌翻转.mp3'), false);
+  assert.equal(normalizeUcsImportFileName('UIClick_Button Confirm_WP_GAME.wav', 'a.wav'), 'UIClick_Button_Confirm_WP_GAME.wav');
+  for (const invalid of ['UIClick_Asset 01.wav', 'UIClick_../test.wav', 'UIClick_.wav', 'FAKE_Click.wav', 'UIClick_Click.mp3.wav']) {
+    assert.equal(normalizeUcsImportFileName(invalid, 'a.wav'), null);
+  }
+});
+
 test('only general SFX rows require UCS naming', () => {
   const rows = [
     { audio_type: 'SFX', filename: 'uiclick_Confirm' },
