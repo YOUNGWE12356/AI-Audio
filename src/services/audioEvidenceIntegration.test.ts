@@ -69,6 +69,7 @@ test('naming rejects duplicate indexes, overlarge batches and bad evidence witho
   await assert.rejects(analyzeMusicNaming([{ audioMetrics: {} }]), /指标无效/);
 }));
 test('audio design passes metrics as text alongside images, never as unsupported audio bytes', () => withGateway(async () => {
+  process.env.TOKENHUB_MODEL = 'ark/gpt-6.1-sol';
   globalThis.fetch = async (_url, options) => {
     const body = JSON.parse(String(options?.body));
     const content = body.input[0].content;
@@ -85,14 +86,14 @@ test('audio design passes metrics as text alongside images, never as unsupported
   assert.equal(result.audioAnalysisSources?.[0].analyzedSeconds, 2);
 }));
 
-test('audio design sends bounded WAV and metrics in one multimodal request and marks each source', () => withGateway(async () => {
-  process.env.TOKENHUB_MODEL = 'ark/gpt-6.3-astra';
+test('default audio design sends WAV and metrics in one multimodal request and marks each source', () => withGateway(async () => {
   const data = await createDesignAudioPreview(buffer);
   let calls = 0;
   globalThis.fetch = async (_url, options) => {
     calls++;
     const body = JSON.parse(String(options?.body));
     const content = body.input[0].content;
+    assert.equal(body.model, 'ark/gpt-6.3-astra');
     assert.equal(body.store, false);
     assert.equal(content.filter((part: any) => part.type === 'input_image').length, 1);
     assert.deepEqual(content.filter((part: any) => part.type === 'input_audio'),
@@ -114,14 +115,14 @@ test('audio design sends bounded WAV and metrics in one multimodal request and m
   assert.ok(!JSON.stringify(result).includes(data));
 }));
 
-test('design audio samples start, middle and end for long files and rejects corrupt PCM before inference', () => withGateway(async () => {
+test('design audio preserves continuous audio for long files and rejects corrupt PCM before inference', () => withGateway(async () => {
   process.env.TOKENHUB_MODEL = 'ark/gpt-6.3-astra';
   const samples = new Float32Array(16000 * 90);
   samples.fill(.25, 0, 16000 * 12); samples.fill(.5, 16000 * 39, 16000 * 51); samples.fill(.75, 16000 * 78);
   const data = await createDesignAudioPreview({ ...buffer, length: samples.length, sampleRate: 16000, duration: 90, getChannelData: () => samples });
   const wav = Buffer.from(data, 'base64');
-  assert.equal(wav.length, 44 + 36 * 32000);
-  assert.deepEqual([0, 12, 24].map(second => wav.readInt16LE(44 + second * 32000)), [8191, 16383, 24575]);
+  assert.equal(wav.length, 44 + 90 * 32000);
+  assert.deepEqual([0, 18, 39, 78].map(second => wav.readInt16LE(44 + second * 32000)), [8191, 0, 16383, 24575]);
   const audioMetrics = { ...evidence, sourceDuration: 90, analyzedSeconds: 90, metrics: { ...evidence.metrics, duration: 90 } };
   let calls = 0;
   globalThis.fetch = async () => { calls++; return Response.json({ error: { message: 'unavailable' } }, { status: 502 }); };

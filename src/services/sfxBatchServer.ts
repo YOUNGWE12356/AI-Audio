@@ -1,3 +1,4 @@
+import { getVideo, VIDEO_REFERENCE } from './nativeVideo';
 import { getGptTokenPricing } from './companyPointPricing';
 import { rankPreviews } from './sfxListeningRank';
 import { supportsDesignAudio } from './aiGateway';
@@ -81,13 +82,13 @@ export function normalizeSfxBatchInput(body: any) {
   const pointEndTime = body.pointEndTime;
   if (pointEndTime !== undefined && (pointTime === undefined || typeof pointEndTime !== 'number' || !Number.isFinite(pointEndTime) || pointEndTime <= pointTime || (videoDuration && pointEndTime > videoDuration))) throw fail('视频范围结束时间无效。');
   const rangeReview = body.rangeReview === true;
-  if (rangeReview && (body.sourceType !== 'video' || pointTime === undefined || pointEndTime === undefined || !videoDuration || files.length < 3)) throw fail('范围细致分析需要有效起止时间和多张范围内画面。');
+  if (rangeReview && (body.sourceType !== 'video' || pointTime === undefined || pointEndTime === undefined || !videoDuration || (files.length < 3 && files[0]?.mimeType !== VIDEO_REFERENCE))) throw fail('范围细致分析需要有效起止时间和多张范围内画面。');
   return { text, instructions, files, sourceType: files.length ? body.sourceType : 'table', videoDuration, pointTime, pointEndTime, rangeReview };
 }
 
 async function analyzeSfxBatchPass(input: ReturnType<typeof normalizeSfxBatchInput>, signal: AbortSignal | undefined,
   generate: typeof generateAiContent, analysisNote = '', sourceRows?: BatchSourceRow[], groupSounds = false, tableContext?: BatchTableContext) {
-  const response = await generate({ signal, timeoutMs: 180_000,
+  const response = await generate({ signal, ownVideoFallback: input.files[0]?.mimeType === VIDEO_REFERENCE, timeoutMs: 180_000,
     contents: [{ parts: [
       { text: `你是游戏和影视音效设计师，把用户素材整理成可逐条制作的音效需求清单，只列 SFX，不列背景音乐、对白或配音。
 单独的音频直接听辨声音事件，保留真实时间范围，不虚构画面或未覆盖的事件。输入可能是音效需求表、表格截图或按时间顺序的视频关键帧。表格应忠实逐行提取，不能漏行、无故重复或编造额外需求；视频只识别明确新触发、需要配声的动作或动效。有原声时结合听感与画面，区分已有声和需补声。无原声时只分析画面，不声称听到了视频原声；关键帧未覆盖的动作不能捏造精确时间码。
@@ -166,6 +167,18 @@ ${input.pointEndTime !== undefined && !input.rangeReview ? `用户已指定范�
 
 export async function analyzeSfxBatch(input: ReturnType<typeof normalizeSfxBatchInput>, signal?: AbortSignal,
   generate = generateAiContent, progress: (message: string) => void = () => {}) {
+  if (input.files[0]?.mimeType === VIDEO_REFERENCE) {
+    progress('正在读取原视频，核对动作与声音事件…');
+    try {
+      return await analyzeSfxBatchPass(input, signal, generate, '请按原视频时间轴定位事件，合并同一动作的重复阶段。', undefined, !input.rangeReview);
+    } catch (error: any) {
+      signal?.throwIfAborted();
+      if (error?.code !== 'VIDEO_UNSUPPORTED') throw error;
+      progress('网关不支持视频直读，正在按时间轴密集提取画面与原声…');
+      const video = await getVideo({ id: input.files[0].data });
+      input = { ...input, files: await video.fallback(signal ?? AbortSignal.timeout(120000)) };
+    }
+  }
   if (input.sourceType === 'audio') return analyzeSfxBatchPass(input, signal, generate);
   if (input.rangeReview) {
     // See the whole selected action together, then consolidate before returning.
@@ -236,7 +249,7 @@ export function createSfxBatchRouter(options: {
   const router = express.Router();
   router.use('/analyze', createSfxRequirementsJobs({ directory: options.jobsDir, maxJobMs: SFX_BATCH_VIDEO_JOB_TIMEOUT_MS,
     identity: options.owner, normalize: normalizeSfxBatchInput,
-    reserve: (req, res) => options.reserve(req, res, req.body?.files?.[0]?.soundtrack?.length ? getGptTokenPricing('audio').minimumPointsPerRequest : 0.1), run: options.run,
+    reserve: (req, res) => options.reserve(req, res, req.body?.files?.[0]?.mimeType === VIDEO_REFERENCE || req.body?.files?.[0]?.soundtrack?.length ? getGptTokenPricing('audio').minimumPointsPerRequest : 0.1), run: options.run,
     execute: async (input, progress, signal) => {
       progress('正在分析素材并逐条整理音效描述、搜索词、时长和命名…');
       return analyzeSfxBatch(input, signal, generateAiContent, progress);

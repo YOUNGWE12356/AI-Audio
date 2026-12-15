@@ -59,11 +59,11 @@ test('voice review keeps the original script when the proposed performance chang
 test('long reference segments retain their absolute offsets and clip only overlapping samples',async()=>{
   const long = { ...buffer, duration:120, length:1920000, getChannelData:()=>new Float32Array(1920000) } as unknown as AudioBuffer;
   const windows = splitDesignPreview(await createDesignAudioPreview(long),120);
-  assert.deepEqual(windows.map(w=>w.start),[0,54,108]);
-  assert.equal(soundtrackParts(windows).length,6);
-  assert.deepEqual(segmentSoundtrack(windows,20,40),[]);
-  assert.match(JSON.stringify(soundtrackParts(segmentSoundtrack(windows,58.5,70))[0]),/58.500–66.000/);
-  assert.match(JSON.stringify(soundtrackParts(segmentSoundtrack(windows,100,110))[0]),/108.000–110.000/);
+  assert.deepEqual(windows.map(w=>w.start),[0]);
+  assert.equal(soundtrackParts(windows).length,2);
+  assert.match(JSON.stringify(soundtrackParts(segmentSoundtrack(windows,20,40))[0]),/20.000–40.000/);
+  assert.match(JSON.stringify(soundtrackParts(segmentSoundtrack(windows,58.5,70))[0]),/58.500–70.000/);
+  assert.match(JSON.stringify(soundtrackParts(segmentSoundtrack(windows,100,110))[0]),/100.000–110.000/);
 });
 test('subtitle OCR uses the matching audio interval, ignores speech-only frames and permits silent videos',async()=>{
   for (const audible of [true,false]) {
@@ -104,7 +104,8 @@ test('real ffmpeg reads exact audio range, distinguishes videos with no audio, p
     assert.deepEqual(await extractSoundtrack(ffmpeg!,silent,0,3),[]);
     const audio=await extractSoundtrack(ffmpeg!,av,1,2.5);assert.equal(audio[0].start,1);assert.equal(Buffer.from(audio[0].data,'base64').length,48044);
     assert.match(JSON.stringify(soundtrackParts(audio)[0]),/1.000–2.500/);
-    assert.deepEqual(soundWindows(10,110).map(w=>w.start),[10,54,98]);
+    assert.deepEqual(soundWindows(10,110),[{start:10,end:110}]);
+    assert.throws(()=>soundWindows(0,1201),{status:413});
     for(const input of [[...audio,...audio],[{start:0,data:'invalid'}],[{start:-1,data:audio[0].data}]])assert.throws(()=>soundtrackParts(input),{status:400});
   }finally{fs.rmSync(dir,{recursive:true,force:true})}
 }));

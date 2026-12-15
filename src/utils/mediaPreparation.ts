@@ -36,7 +36,7 @@ interface ExtractVideoOptions {
 }
 
 const MAX_DIRECT_FILE_BYTES = 20 * 1024 * 1024;
-const MAX_PREPARED_PAYLOAD_BYTES = 24 * 1024 * 1024;
+const MAX_PREPARED_PAYLOAD_BYTES = 64 * 1064 * 1024;
 const MAX_PREPARED_PARTS = 16;
 const VIDEO_FRAME_TIMEOUT_MS = 3_500;
 
@@ -316,20 +316,8 @@ export async function prepareFilesForAnalysis(
     }
 
     if (file.type.startsWith('video/')) {
-      options.onProgress?.(`正在提取视频关键帧（${prefix}）`);
-      const frames = await extractVideoKeyframes(file, {
-        signal: options.signal,
-        onProgress: (completed, total) => {
-          options.onProgress?.(`正在提取视频关键帧 ${completed}/${total}（${prefix}）`);
-        },
-      });
-      const soundtrack = options.includeAudioPreview ? await (await import('../services/soundtrackClient')).prepareSoundtrack(file) : undefined;
-      appendPrepared(frames.map((frame, frameIndex) => ({
-        soundtrack: frameIndex === 0 ? soundtrack : undefined,
-        data: frame.base64,
-        mimeType: 'image/jpeg',
-        label: `视频 ${file.name} 的关键帧 ${frameIndex + 1}/${frames.length}，时间 ${frame.timestamp} 秒`,
-      })));
+      const { extractAudioDesignVideoKeyframes } = await import('../services/aiService');
+      appendPrepared(await extractAudioDesignVideoKeyframes(file, options));
       continue;
     }
 

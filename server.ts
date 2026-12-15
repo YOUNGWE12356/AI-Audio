@@ -44,7 +44,8 @@ import { analyzeMusicNaming } from './src/services/musicNamingAnalysis';
 import { createMusicVisualPromptRouter } from './src/services/musicVisualPrompt';
 import { createSfxRequirementsJobs } from './src/services/sfxRequirementsJobs';
 import { createAudioDesignJobs } from './src/services/audioDesignJobsServer';
-import { selectAudioDesignFrames } from './src/services/audioDesignJobs';
+import { overviewFrameCount } from './src/services/audioDesignJobs';
+import { VIDEO_REFERENCE, setVideoResolver } from './src/services/nativeVideo';
 import { AUDIO_METRICS_MIME, validateAudioEvidence } from './src/utils/audioEvidence';
 import {
   DETAILED_SFX_MAX_BASE64_LENGTH,
@@ -124,7 +125,7 @@ import { normalizeMusicVisualInput as validateVisualFrames } from './src/service
 import { rankPreviews } from './src/services/sfxListeningRank';
 import { downloadOnlineSfxPreview } from './src/services/onlineSfxServer';
 import { extractSoundtrack } from './src/services/soundtrackServer';
-import { soundtrackParts, type SoundWindow } from './src/services/listeningParts';
+import { soundtrackParts } from './src/services/listeningParts';
 import { analyzeVideoTrack, createModelLimiter } from './src/services/videoTrackAnalysis';
 import type { VideoAnalysisTrack } from './src/services/videoAnalysisJobs';
 import { createMcpAccess, createMcpAccessRouter } from './src/services/mcpAccess';
@@ -298,7 +299,7 @@ async function startServer() {
   const sfxLibraryEventClients = new Set<express.Response>();
   let sfxLibraryRevision = Date.now();
   const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
-  const MAX_INLINE_MEDIA_BYTES = 24 * 1024 * 1024;
+  const MAX_INLINE_MEDIA_BYTES = 64 * 1064 * 1024;
   const MAX_CHUNK_COUNT = 100;
   const UPLOADS_RETENTION_DAYS = Math.max(
     1,
@@ -902,7 +903,7 @@ async function startServer() {
   const analysisReservation = (input: any, media = false) => {
     const hasAudio = media || input?.screenshot?.soundtrack?.length ||
       [input?.items, input?.files, input?.screenshot?.frames].some(items => Array.isArray(items) &&
-        items.some(item => item?.soundtrack?.length || (item?.audioMetrics && item.data)));
+        items.some(item => item?.mimeType === VIDEO_REFERENCE || item?.soundtrack?.length || (item?.audioMetrics && item.data)));
     return supportsDesignAudio() && hasAudio ? getGptTokenPricing('audio').minimumPointsPerRequest : 0.1;
   };
   app.use(
@@ -2609,13 +2610,17 @@ async function startServer() {
     limits: { fileSize: MAX_UPLOAD_BYTES }
   }));
 
+  // Visual prompt and batch clients accept videos up to 500 MiB. Keep other uploads at 100 MiB.
+  const maxAnalysisVideoBytes = 500 * 1024 * 1024;
+  const analysisVideoUpload = scopedMultipart(multer({ storage, limits: { fileSize: maxAnalysisVideoBytes, files: 1, fields: 5 } }));
   type AudioDesignVideoPreupload = {
     owner: string;
     directory: string;
     uploadId: string;
     localFileName: string;
-    soundtrack: SoundWindow[];
-    keyframes: Array<{ timestamp: number; base64: string }>;
+    borrowed?: boolean;
+    batch?: boolean;
+    offset?: number;
     duration: number;
     mimeType: string;
     displayName: string;
@@ -2625,7 +2630,7 @@ async function startServer() {
   const audioDesignVideoPreuploads = new Map<string, AudioDesignVideoPreupload>();
 
   const deleteVideoPreupload = async (entry?: AudioDesignVideoPreupload) => {
-    if (!entry) return;
+    if (!entry || entry.borrowed) return;
     const localPath = path.resolve(entry.directory, entry.localFileName);
     if (isPathInside(entry.directory, localPath)) await safeUnlink(localPath);
   };
@@ -3238,7 +3243,7 @@ async function startServer() {
     const fallbackToFfmpeg = (detail: string) => {
       execFile(
         FFMPEG_BINARY,
-        ['-hide_banner', '-i', filePath, '-f', 'null', '-'],
+        ['-hide_banner', '-i', filePath],
         { timeout: 30_000, maxBuffer: 2 * 1024 * 1024 },
         (fallbackError, fallbackStdout, fallbackStderr) => {
           const duration = parseDuration(`${fallbackStderr}\n${fallbackStdout}`);
@@ -3958,7 +3963,7 @@ async function startServer() {
     return `[${inputIndex}:a]aformat=sample_rates=${sampleRate}:channel_layouts=stereo${sourceTrimSegment}${speedSegment}${dubbingWindow}${enhancementSegment}${fadeInSegment}${fadeOutSegment},volume=${normalizeUnitVolume(clip?.volume)},adelay=${delayMs}|${delayMs}[${outputLabel}]`;
   };
 
-  const resolveValidatedUploadedVideo = async (fileName: unknown) => {
+  const resolveValidatedUploadedVideo = async (fileName: unknown, maxBytes = MAX_UPLOAD_BYTES) => {
     const safeName = parseSafeVideoFilename(fileName);
     if (!safeName || typeof fileName !== 'string') {
       throw Object.assign(new Error('服务器视频文件名无效，请重新上传视频。'), { status: 400 });
@@ -3978,8 +3983,8 @@ async function startServer() {
       }
       throw error;
     }
-    if (!videoStat.isFile() || videoStat.size <= 0 || videoStat.size > MAX_UPLOAD_BYTES) {
-      throw Object.assign(new Error('服务器视频无效或超过 100MB 限制。'), { status: 413 });
+    if (!videoStat.isFile() || videoStat.size <= 0 || videoStat.size > maxBytes) {
+      throw Object.assign(new Error('服务器视频无效或超过上传限制。'), { status: 413 });
     }
 
     return {
@@ -3992,19 +3997,19 @@ async function startServer() {
   const extractServerVideoKeyframes = async (
     fileName: unknown,
     requestedDuration: unknown,
-    options: { dense?: boolean; frameCount?: number; subtitles?: boolean; maxDimension?: number; sfxBatch?: boolean; range?: { start: number; end: number } } = {},
+    options: { maxBytes?: number; dense?: boolean; frameCount?: number; subtitles?: boolean; maxDimension?: number; sfxBatch?: boolean; range?: { start: number; end: number } } = {},
   ): Promise<Array<{ timestamp: number; base64: string }>> => {
-    const { videoPath } = await resolveValidatedUploadedVideo(fileName);
+    const { videoPath } = await resolveValidatedUploadedVideo(fileName, options.maxBytes);
 
-    const sourceDuration = parseNumber(requestedDuration, 30, 1, 3_600);
+    const sourceDuration = parseNumber(requestedDuration, 30, 0.001, 3_600);
     const duration = options.range ? options.range.end - options.range.start : sourceDuration;
     if (options.subtitles && duration > MAX_SUBTITLE_VIDEO_SECONDS) {
       throw Object.assign(new Error('逐条字幕同步目前支持 5 分钟以内的视频，请分段后分析。'), { status: 422 });
     }
     const frameCount = options.subtitles ? Math.ceil(duration / SUBTITLE_SAMPLE_INTERVAL) : options.frameCount ?? (options.dense
       ? Math.min(48, Math.max(12, Math.ceil(duration)))
-      : 6);
-    const firstTimestamp = options.subtitles ? 0 : (options.range?.start ?? 0) + duration / (frameCount * 2);
+      : overviewFrameCount(duration));
+    const firstTimestamp = options.range?.start ?? 0;
     const temporaryDirectory = await fs.promises.mkdtemp(path.join(getUploadsDir(), '.video-analysis-'));
     if (!isPathInside(getUploadsDir(), temporaryDirectory)) {
       await safeRemoveDirectory(temporaryDirectory);
@@ -4016,20 +4021,20 @@ async function startServer() {
       const subtitleFrameTimestamps: number[] = [];
       const filter = options.subtitles
         ? `setpts=PTS-STARTPTS,select='isnan(prev_selected_t)+gte(t-prev_selected_t,${SUBTITLE_SAMPLE_INTERVAL})',scale=1280:1280:force_original_aspect_ratio=decrease,showinfo`
-        : `fps=${frameCount}/${duration.toFixed(3)},scale=${options.maxDimension ?? 512}:${options.maxDimension ?? 512}:force_original_aspect_ratio=decrease`;
+        : `select='isnan(prev_selected_t)+gt(floor(t*${frameCount}/${duration.toFixed(4)}),floor(prev_selected_t*${frameCount}/${duration.toFixed(4)}))',scale=${options.maxDimension ?? 512}:${options.maxDimension ?? 512}:force_original_aspect_ratio=decrease,showinfo`;
       await new Promise<void>((resolve, reject) => {
         execFile(
           FFMPEG_BINARY,
           [
             '-hide_banner',
-            '-loglevel', options.subtitles ? 'info' : 'error',
+            '-loglevel', 'info',
             '-ss', firstTimestamp.toFixed(3),
             '-i', videoPath,
             ...(options.range ? ['-t', String(Math.max(0.001, options.range.end - firstTimestamp))] : []),
             '-an',
             '-sn',
             '-vf', filter,
-            ...(options.subtitles ? ['-fps_mode', 'vfr'] : []),
+            '-fps_mode', 'vfr',
             '-frames:v', String(frameCount),
             '-q:v', '6',
             '-start_number', '0',
@@ -4043,10 +4048,8 @@ async function startServer() {
           },
           (error, _stdout, stderr) => {
             if (!error) {
-              if (options.subtitles) {
-                for (const match of String(stderr).matchAll(/\bn:\s*\d+\s+pts:.*?\bpts_time:([\d.e+-]+)/g)) {
-                  subtitleFrameTimestamps.push(Number(match[1]));
-                }
+              for (const match of String(stderr).matchAll(/\bn:\s*\d+\s+pts:.*?\bpts_time:([\d.e+-]+)/g)) {
+                subtitleFrameTimestamps.push(Number(match[1]));
               }
               resolve();
               return;
@@ -4096,7 +4099,7 @@ async function startServer() {
         frames.push({
           timestamp: Number(Math.min(
             Math.max(0, (options.range?.end ?? duration) - Math.min(0.05, duration / 4)),
-            options.subtitles ? subtitleFrameTimestamps[index] : firstTimestamp + index * duration / frameCount,
+            firstTimestamp + (subtitleFrameTimestamps[index] ?? index * duration / frameCount),
           ).toFixed(3)),
           base64,
         });
@@ -4110,34 +4113,46 @@ async function startServer() {
     }
   };
 
-  const analyzeAudioDesignVideoWithKeyframes = async (
-    fileName: string,
-    displayName: string,
-    requirements: string,
-    target: Parameters<typeof analyzeAudioDesign>[2],
-    isInstrumental: boolean,
-    options: Parameters<typeof analyzeAudioDesign>[4],
-    precomputedFrames?: Array<{ timestamp: number; base64: string }>,
-  ) => {
-    const startedAt = Date.now();
-    let frames = precomputedFrames;
-    if (!frames) {
-      const { videoPath } = await resolveValidatedUploadedVideo(fileName);
-      const duration = await getMediaDurationSeconds(videoPath).catch(() => 30);
-      frames = await extractServerVideoKeyframes(fileName, duration, {
-        frameCount: target.avatar || target.gift ? 16 : 24,
-      });
+  const registerVideo = (fileName: string, displayName: string, duration: number, options: { borrowed?: boolean; batch?: boolean; offset?: number } = {}) => {
+    const uploadId = randomUUID();
+    const entry: AudioDesignVideoPreupload = { uploadId, owner: currentUserId(), directory: getUploadsDir(),
+      localFileName: fileName, duration, displayName, mimeType: VIDEO_MIME_BY_EXTENSION[path.extname(fileName).toLowerCase()],
+      expiresAt: Date.now() + AUDIO_DESIGN_PREUPLOAD_TTL_MS, ...options };
+    audioDesignVideoPreuploads.set(uploadId, entry);
+    return entry;
+  };
+  const videoPart = (entry: AudioDesignVideoPreupload) => ({ mimeType: VIDEO_REFERENCE, data: entry.uploadId,
+    label: `视频 ${entry.displayName}，时长 ${entry.duration} 秒。${entry.offset ? `片段起点为原片 ${entry.offset} 秒，请加上偏移后返回原片时间。` : ''}` });
+  setVideoResolver(async ({ id }) => {
+    const entry = audioDesignVideoPreuploads.get(id);
+    if (!entry || entry.owner !== currentUserId() || entry.directory !== getUploadsDir() || entry.expiresAt <= Date.now()) {
+      throw Object.assign(new Error('视频已失效，请重新上传。'), { status: 410 });
     }
-    console.info(`[audio-design] ${frames.length} video frames ready in ${Date.now() - startedAt}ms.`);
-    const { videoPath } = await resolveValidatedUploadedVideo(fileName);
-    const soundtrack = await extractSoundtrack(FFMPEG_BINARY, videoPath, 0, await getMediaDurationSeconds(videoPath));
-    return analyzeAudioDesign(frames.map((frame, index) => ({
-      soundtrack: index === 0 ? soundtrack : undefined,
-      data: `data:image/jpeg;base64,${frame.base64}`,
-      mimeType: 'image/jpeg',
-      label: `视频 ${displayName}，时间 ${frame.timestamp} 秒`,
-      videoMetadata: { startOffset: `${frame.timestamp}s` },
-    })), requirements, target, isInstrumental, options);
+    const { videoPath, mimeType } = await resolveValidatedUploadedVideo(entry.localFileName, maxAnalysisVideoBytes);
+    const hasAudio = await detectMediaAudioStream(FFMPEG_BINARY, videoPath);
+    return { blob: await fs.openAsBlob(videoPath, { type: mimeType }), extension: path.extname(videoPath).slice(1), hasAudio,
+      fallback: async signal => {
+        signal.throwIfAborted();
+        const offset = entry.offset ?? 0;
+        const frameCount = entry.offset !== undefined ? batchRangeFrameCount(0, entry.duration, entry.duration)
+          : entry.batch ? batchVideoFrameCount(entry.duration) : overviewFrameCount(entry.duration);
+        const frames = await extractServerVideoKeyframes(entry.localFileName, entry.duration,
+          { frameCount, maxBytes: maxAnalysisVideoBytes, maxDimension: entry.batch ? SFX_BATCH_VIDEO_MAX_DIMENSION : 768, sfxBatch: true });
+        signal.throwIfAborted();
+        const audio = hasAudio ? await extractSoundtrack(FFMPEG_BINARY, videoPath, 0, entry.duration, signal) : [];
+        return frames.map((frame, index) => ({ mimeType: 'image/jpeg', data: frame.base64,
+          label: `原视频时间 ${(offset + frame.timestamp).toFixed(3)} 秒`,
+          soundtrack: index ? undefined : audio.map(w => ({ ...w, start: offset + w.start })) }));
+      } };
+  });
+  const analyzeUploadedDesignVideo = async (
+    fileName: string, displayName: string, requirements: string, target: Parameters<typeof analyzeAudioDesign>[2],
+    isInstrumental: boolean, options: Parameters<typeof analyzeAudioDesign>[4], cached?: AudioDesignVideoPreupload,
+  ) => {
+    const entry = cached ?? registerVideo(fileName, displayName,
+      await getMediaDurationSeconds((await resolveValidatedUploadedVideo(fileName)).videoPath), { borrowed: true });
+    try { return await analyzeAudioDesign([videoPart(entry)], requirements, target, isInstrumental, options); }
+    finally { if (!cached) audioDesignVideoPreuploads.delete(entry.uploadId); }
   };
 
   const validateVoiceId = (value: unknown) => {
@@ -4492,8 +4507,8 @@ async function startServer() {
     return res.json(await analyzeMusicNaming(req.body?.items));
   }));
 
-  // Compatibility for older clients: only interpret supplied local evidence.
-  const namingUpload = scopedMultipart(multer({ storage: multer.memoryStorage(), limits: { files: 10, fileSize: 2 * 1024 * 1024, fields: 1, fieldSize: 256 * 1024 } }));
+  // Compatibility for older clients: accept canonical WAV and local evidence.
+  const namingUpload = scopedMultipart(multer({ storage: multer.memoryStorage(), limits: { files: 10, fileSize: 37 * 1024 * 1024, fields: 1, fieldSize: 256 * 1024 } }));
   app.post('/api/ai/music-analysis-naming/audio', namingUpload.array('audio', 10), asyncRoute(async (req, res) => {
     let items: unknown;
     try { items = JSON.parse(req.body?.metadata || 'null'); }
@@ -4553,12 +4568,7 @@ async function startServer() {
       if (!body.uploadId) return normalizeAudioDesignInput(body);
       const cached = audioDesignVideoPreuploads.get(String(body.uploadId));
       if (!cached || cached.owner !== currentUserId() || cached.expiresAt <= Date.now()) throw Object.assign(new Error('预上传视频已失效，请重新选择视频后分析。'), { status: 410 });
-      const frames = selectAudioDesignFrames(cached.keyframes, cached.duration, body.scope?.music === true && body.scope?.sfx === false);
-      return normalizeAudioDesignInput({ ...body, files: frames.map((frame, index) => ({
-        soundtrack: index === 0 ? cached.soundtrack : undefined,
-        data: `data:image/jpeg;base64,${frame.base64}`, mimeType: 'image/jpeg',
-        label: `视频 ${cached.displayName}，全长 ${cached.duration} 秒，时间 ${frame.timestamp} 秒`, videoMetadata: { startOffset: `${frame.timestamp}s` },
-      })) }, 32);
+      return normalizeAudioDesignInput({ ...body, files: [videoPart(cached)] });
     },
     reserve: (req, res, input) => {
       const reservation = reserveElevenLabsQuota(resolveUsageActor(req, res), analysisReservation(input));
@@ -4577,7 +4587,7 @@ async function startServer() {
   app.post(
     '/api/ai/audio-design-video-keyframes',
     (_req, res, next) => { res.locals.mediaStartedAt = Date.now(); next(); },
-    upload.single('video'),
+    analysisVideoUpload.single('video'),
     asyncRoute(async (req, res) => {
       if (!req.file) {
         return res.status(400).json({ error: '请选择一个视频文件。' });
@@ -4585,6 +4595,7 @@ async function startServer() {
 
       const uploadedPath = path.resolve(req.file.path);
       const uploadsRoot = `${path.resolve(getUploadsDir())}${path.sep}`;
+      let cacheStored = false;
       try {
         if (!uploadedPath.startsWith(uploadsRoot)) {
           return res.status(400).json({ error: '视频临时路径无效。' });
@@ -4593,32 +4604,27 @@ async function startServer() {
           return res.status(415).json({ error: '关键帧回退分析只支持视频文件。' });
         }
 
-        const processingStartedAt = Date.now();
-        const duration = await getMediaDurationSeconds(uploadedPath).catch(() => 30);
-        const range = req.body?.analysisMode === 'sfx-batch-range'
-          ? { start: Number(req.body.rangeStart), end: Number(req.body.rangeEnd) } : undefined;
-        let rangeFrames: number | undefined;
-        if (range) {
-          try { rangeFrames = batchRangeFrameCount(range.start, range.end, duration); }
+        const duration = await getMediaDurationSeconds(uploadedPath);
+        const displayName = normalizeUploadDisplayName(req.body?.originalName, req.file.originalname);
+        if (req.body?.analysisMode === 'sfx-batch-range') {
+          const start = Number(req.body.rangeStart), end = Number(req.body.rangeEnd);
+          try { batchRangeFrameCount(start, end, duration); }
           catch (error) { throw Object.assign(error as Error, { status: 400 }); }
+          const clipName = `range_${randomUUID()}.mp4`;
+          const clipPath = path.join(getUploadsDir(), clipName);
+          try {
+            await runFfmpegFile(['-nostdin', '-ss', String(start), '-i', uploadedPath, '-t', String(end - start),
+              '-map', '0:v:0', '-map', '0:a:0?', '-map_metadata', '-1', '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', clipPath]);
+            await resolveValidatedUploadedVideo(clipName, maxAnalysisVideoBytes);
+            const entry = registerVideo(clipName, displayName, end - start, { batch: true, offset: start });
+            return res.json({ frames: [videoPart(entry)] });
+          } catch (error) { await safeUnlink(clipPath); throw error; }
         }
-        const frames = await extractServerVideoKeyframes(req.file.filename, duration, range
-          ? { frameCount: rangeFrames, range, maxDimension: SFX_BATCH_VIDEO_MAX_DIMENSION, sfxBatch: true }
-          : req.body?.analysisMode === 'sfx-batch'
-            ? { frameCount: batchVideoFrameCount(duration), maxDimension: SFX_BATCH_VIDEO_MAX_DIMENSION, sfxBatch: true } : { frameCount: 8 });
-        const soundtrack = await extractSoundtrack(FFMPEG_BINARY, uploadedPath, range?.start ?? 0, range?.end ?? duration);
-        console.info(`[audio-design] keyframes uploadMs=${processingStartedAt - res.locals.mediaStartedAt} prepareMs=${Date.now() - processingStartedAt} frames=${frames.length} bytes=${req.file.size}`);
-        return res.json({
-          frames: frames.map((frame, index) => ({
-            soundtrack: index === 0 ? soundtrack : undefined,
-            data: `data:image/jpeg;base64,${frame.base64}`,
-            mimeType: 'image/jpeg',
-            label: `服务器关键帧：${normalizeUploadDisplayName(req.body?.originalName, req.file?.originalname)} ${index + 1}/${frames.length}，时间 ${frame.timestamp} 秒`,
-            videoMetadata: { startOffset: `${frame.timestamp}s` },
-          })),
-        });
+        const entry = registerVideo(req.file.filename, displayName, duration, { batch: req.body?.analysisMode === 'sfx-batch' });
+        cacheStored = true;
+        return res.json({ frames: [videoPart(entry)] });
       } finally {
-        await fs.promises.unlink(uploadedPath).catch(() => undefined);
+        if (!cacheStored && uploadedPath.startsWith(uploadsRoot)) await safeUnlink(uploadedPath);
       }
     }),
   );
@@ -4651,25 +4657,8 @@ async function startServer() {
           req.file.originalname,
         );
         if (!isGptTextConfigured()) return res.status(503).json({ error: 'AI 文本/视觉网关尚未配置。' });
-        const processingStartedAt = Date.now();
-        const duration = await getMediaDurationSeconds(uploadedPath).catch(() => 30);
-        const keyframes = await extractServerVideoKeyframes(req.file.filename, duration, {
-          frameCount: req.body?.shortVideo === 'true' ? 16 : 24,
-        });
-        console.info(`[audio-design] preupload uploadMs=${processingStartedAt - res.locals.mediaStartedAt} prepareMs=${Date.now() - processingStartedAt} frames=${keyframes.length} bytes=${req.file.size}`);
-        const uploadId = randomUUID();
-        const expiresAt = Date.now() + AUDIO_DESIGN_PREUPLOAD_TTL_MS;
-        audioDesignVideoPreuploads.set(uploadId, {
-          owner: currentUserId(), directory: getUploadsDir(),
-          uploadId,
-          localFileName: req.file.filename,
-          keyframes,
-          soundtrack: await extractSoundtrack(FFMPEG_BINARY, uploadedPath, 0, duration),
-          duration,
-          mimeType: req.file.mimetype,
-          displayName: originalDisplayName,
-          expiresAt,
-        });
+        const duration = await getMediaDurationSeconds(uploadedPath);
+        const { uploadId, expiresAt } = registerVideo(req.file.filename, originalDisplayName, duration);
         cacheStored = true;
         return res.json({
           uploadId,
@@ -4721,14 +4710,14 @@ async function startServer() {
       return res.status(400).json({ error: '当前模式不支持完整视频预上传分析。' });
     }
 
-    const result = await analyzeAudioDesignVideoWithKeyframes(
+    const result = await analyzeUploadedDesignVideo(
       cachedVideo.localFileName,
       cachedVideo.displayName,
       String(requirements),
       target,
       Boolean(isInstrumental),
       { scope },
-      cachedVideo.keyframes,
+      cachedVideo,
     );
     return res.json(result);
   }));
@@ -4777,7 +4766,7 @@ async function startServer() {
           req.body?.originalName,
           req.file.originalname,
         );
-        const result = await analyzeAudioDesignVideoWithKeyframes(
+        const result = await analyzeUploadedDesignVideo(
           req.file.filename,
           originalDisplayName,
           String(req.body?.requirements || ''),
@@ -7150,6 +7139,16 @@ async function startServer() {
 
   // 7. Video AI Multi-modal Analysis
   const videoModelLimit = createModelLimiter(2);
+  const runVideoTrack: Parameters<typeof createVideoAnalysisJobs>[0]['execute'] = async (input, track, signal, units, save, progress) => {
+    const entry = registerVideo(input.fileName, input.fileName, input.videoDuration, { borrowed: true });
+    try {
+      return await analyzeVideoTrack({ input, track, signal, units, save, progress, limit: videoModelLimit,
+        original: videoPart(entry),
+        audio: async (start, end) => soundtrackParts(await extractSoundtrack(FFMPEG_BINARY, (await resolveValidatedUploadedVideo(input.fileName)).videoPath, start, end, signal)),
+        frames: options => extractServerVideoKeyframes(input.fileName, input.videoDuration, options),
+      });
+    } finally { audioDesignVideoPreuploads.delete(entry.uploadId); }
+  };
   app.use('/api/video/analyze/jobs', createVideoAnalysisJobs({
     directory: path.join(dataDir, 'video-analysis-jobs'),
     identity: currentUserId,
@@ -7169,10 +7168,7 @@ async function startServer() {
       return reservation.release;
     },
     run: (_req, res, work) => { void usageRequestContext.run(res.locals.aiUsageContext, work); },
-    execute: (input, track, signal, units, save, progress) => analyzeVideoTrack({ input, track, signal, units, save, progress, limit: videoModelLimit,
-      audio: async (start, end) => soundtrackParts(await extractSoundtrack(FFMPEG_BINARY, (await resolveValidatedUploadedVideo(input.fileName)).videoPath, start, end, signal)),
-      frames: options => extractServerVideoKeyframes(input.fileName, input.videoDuration, options),
-    }),
+    execute: runVideoTrack,
   }));
   app.post('/api/video/analyze', async (req, res) => {
     try {
@@ -7204,6 +7200,28 @@ async function startServer() {
         ? Boolean(requestedDubbingEnabled)
         : scopedAnalysisTrack === 'dubbing';
       const analysisDurationSeconds = parseNumber(videoDuration, 30, 1, 3_600);
+      if (fileName) {
+        const { videoPath } = await resolveValidatedUploadedVideo(fileName);
+        const tracks: VideoAnalysisTrack[] = [];
+        if (bgmEnabled) tracks.push('bgm');
+        if (sfxEnabled) tracks.push('sfx');
+        if (dubbingEnabled) tracks.push('dubbing');
+        const controller = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+        const input = { fileName, videoDuration: await getMediaDurationSeconds(videoPath), tracks,
+          requirements: String(userRequirements || '').slice(0, 30000), sourceVersion: 'sync' };
+        const clips: any[] = [];
+        let fallback = false;
+        for (const track of tracks) {
+          clips.push(...await runVideoTrack(input, track, controller.signal, {}, () => {}, update => {
+            if (update.mediaMode === 'frames') fallback = true;
+          }));
+        }
+        const dubbingCueCount = clips.filter(clip => clip.trackId === 'dubbing').length;
+        return res.json({ clips, analysisSource: fallback ? 'server-ffmpeg' : 'native-video', analysisPartial: false,
+          dubbingCueCount, dubbingSourceCueCount: dubbingCueCount,
+          dubbingStatus: dubbingEnabled ? dubbingCueCount ? 'estimated' : 'unavailable' : 'disabled' });
+      }
       const sfxClipLimit = getDetailedSfxClipLimit(analysisDurationSeconds);
       
       const prompt = `你是一个顶级的多模态AI视频音效与配乐设计师。

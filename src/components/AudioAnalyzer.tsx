@@ -496,7 +496,7 @@ export default function AudioAnalyzer({ initialFiles = [] }: AudioAnalyzerProps)
               <div className="mt-4">
                 <p className="mb-3 text-xs leading-relaxed text-slate-500">
                   {result.globalAnalysis.analysisBasis === 'audio'
-                    ? '本次已由 GPT 直接分析音频片段（最多 36 秒，长音频取开头、中间和结尾）。'
+                    ? '已将完整音频提交给 GPT 听音分析。'
                     : '本次由 GPT 解读本地检测指标，未直接听音；具体风格、乐器和特殊调式无法据此确认。'}
                   {result.globalAnalysis.model ? ` · ${result.globalAnalysis.model}` : ''}
                 </p>

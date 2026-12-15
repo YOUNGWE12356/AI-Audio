@@ -23,7 +23,7 @@ export async function prepareAudioReference(file: File, signal?: AbortSignal, in
   const result = analyzeDecodedAudio(analyzed, file.name);
   signal?.throwIfAborted();
   const audioMetrics = createAudioEvidence(result, buffer.duration);
-  const data = includePreview ? await createDesignAudioPreview(analyzed) : undefined;
+  const data = includePreview ? await createDesignAudioPreview(buffer) : undefined;
   signal?.throwIfAborted();
   return { audioMetrics, data };
 }

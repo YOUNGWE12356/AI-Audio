@@ -16,6 +16,7 @@ export interface FileItem {
     status: 'uploading' | 'processing' | 'ready' | 'error';
     progress: number;
     uploadId?: string;
+    expiresAt?: number;
     message?: string;
     error?: string;
   };

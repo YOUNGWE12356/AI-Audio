@@ -20,7 +20,7 @@ export async function rankPreviews(items: OnlineSfxCandidate[], query: string, d
       const { data } = await download(item.previewUrl, 8 * 1024 * 1024, signal ? AbortSignal.any([signal, timeout]) : timeout);
       const file = path.join(temp, 'sample');
       await fs.writeFile(file, data);
-      const [clip] = await extractSoundtrack(binary, file, 0, 12, signal);
+      const [clip] = await extractSoundtrack(binary, file, 0, 1200, signal);
       if (clip) return [{ text: `候选 ${index}` }, { designAudioWav: clip.data }];
     } catch { /* An unavailable preview remains searchable by title. */ }
     finally { if (temp) await fs.rm(temp, { recursive: true, force: true }).catch(() => undefined); }

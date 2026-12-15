@@ -14,9 +14,7 @@ export interface AudioDesignJob {
   error?: string;
 }
 
-/** Music needs whole-clip context; SFX keeps every prepared action frame. */
-export function selectAudioDesignFrames<T>(frames: T[], duration: number, musicOnly: boolean): T[] {
-  const limit = musicOnly ? duration <= 30 ? 4 : duration <= 120 ? 6 : 8 : frames.length;
-  if (frames.length <= limit) return frames;
-  return Array.from({ length: limit }, (_, index) => frames[Math.round(index * (frames.length - 1) / (limit - 1))]);
+/** Full-video overview fallback. Fast action and subtitle jobs have dedicated sampling plans. */
+export function overviewFrameCount(duration: number) {
+  return Math.min(96, Math.max(32, Math.ceil(duration * 2)));
 }

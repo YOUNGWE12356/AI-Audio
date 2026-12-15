@@ -1,10 +1,10 @@
 import JSZip from 'jszip';
-import { extractVideoKeyframes, prepareFilesForAnalysis, type PreparedAnalysisMedia } from '../utils/mediaPreparation';
+import { prepareFilesForAnalysis, type PreparedAnalysisMedia } from '../utils/mediaPreparation';
 import { generateRequirementsInBackground } from './sfxRequirementsClient';
 import { existingBatchSearchQuery, normalizeBatchRequirements, validateBatchSearchQuery, type SfxBatchRequirement } from './sfxBatch';
 import { needsBatchSearchQuery } from './sfxBatchBilling';
 import { batchId } from './sfxBatchProject';
-import { SFX_BATCH_VIDEO_MAX_FRAMES, SFX_BATCH_VIDEO_MIN_FRAMES, SFX_BATCH_VIDEO_FRAME_INTERVAL, SFX_BATCH_VIDEO_MAX_DIMENSION, SFX_BATCH_VIDEO_JOB_TIMEOUT_MS, SFX_BATCH_RANGE_MAX_FRAMES, SFX_BATCH_RANGE_FRAME_INTERVAL, batchRangeFrameCount } from './sfxBatchVideoAnalysis';
+import { SFX_BATCH_VIDEO_JOB_TIMEOUT_MS, batchRangeFrameCount } from './sfxBatchVideoAnalysis';
 
 export const SFX_BATCH_ACCEPT = 'image/*,video/*,audio/*,.xlsx,.csv,.tsv,.txt,.md,.json,.docx';
 export function validateSfxBatchFile(file: Pick<File, 'name' | 'type' | 'size'>) {
@@ -98,38 +98,16 @@ export async function prepareSfxBatchInput(file: File | null, instructions: stri
       } else files = await prepareFilesForAnalysis([file], { onProgress });
     }
     else {
-      onProgress('正在密集提取视频画面，检查短动作与转场…');
-      try {
-        const frames = await extractVideoKeyframes(file, { maxFrames: SFX_BATCH_VIDEO_MAX_FRAMES, minFrames: SFX_BATCH_VIDEO_MIN_FRAMES,
-          frameIntervalSeconds: SFX_BATCH_VIDEO_FRAME_INTERVAL, includeBoundaries: true, requireCompleteCoverage: true,
-          maxDimension: SFX_BATCH_VIDEO_MAX_DIMENSION, jpegQuality: 0.62,
-          onProgress: (done, total) => onProgress(`正在读取视频画面 ${done}/${total}…`) });
-        if (frames.length < SFX_BATCH_VIDEO_MIN_FRAMES) throw new Error('视频画面读取不完整。');
-        const soundtrack = await (await import('./soundtrackClient')).prepareSoundtrack(file);
-        files = frames.map((frame, i) => ({ soundtrack: i === 0 ? soundtrack : undefined, data: frame.base64, mimeType: 'image/jpeg', label: `视频画面 ${frame.timestamp.toFixed(2)} 秒` }));
-      } catch {
-        onProgress('正在上传视频，使用服务器提取画面…');
-        const { extractAudioDesignVideoKeyframes } = await import('./aiService');
-        files = await extractAudioDesignVideoKeyframes(file, { onProgress, sfxBatch: true });
-      }
+      const { extractAudioDesignVideoKeyframes } = await import('./aiService');
+      files = await extractAudioDesignVideoKeyframes(file, { onProgress, sfxBatch: true });
     }
   }
   return { text, files, sourceType, instructions };
 }
 export async function prepareSfxBatchRangeInput(file: File, start: number, end: number, videoDuration: number, onProgress: (message: string) => void) {
   batchRangeFrameCount(start, end, videoDuration);
-  try {
-    const frames = await extractVideoKeyframes(file, { startTime: start, endTime: end,
-      maxFrames: SFX_BATCH_RANGE_MAX_FRAMES, minFrames: 6, frameIntervalSeconds: SFX_BATCH_RANGE_FRAME_INTERVAL,
-      includeBoundaries: true, requireCompleteCoverage: true, maxDimension: SFX_BATCH_VIDEO_MAX_DIMENSION, jpegQuality: 0.62,
-      onProgress: (done, total) => onProgress(`正在密集读取 ${start.toFixed(3)}～${end.toFixed(3)} 秒范围画面 ${done}/${total}…`) });
-    const soundtrack = await (await import('./soundtrackClient')).prepareSoundtrack(file, start, end);
-    return frames.map((frame, i) => ({ soundtrack: i === 0 ? soundtrack : undefined, data: frame.base64, mimeType: 'image/jpeg', label: `视频画面 ${frame.timestamp.toFixed(3)} 秒` }));
-  } catch {
-    onProgress('正在使用服务器密集读取选定范围…');
-    const { extractAudioDesignVideoKeyframes } = await import('./aiService');
-    return extractAudioDesignVideoKeyframes(file, { onProgress, videoRange: { start, end } });
-  }
+  const { extractAudioDesignVideoKeyframes } = await import('./aiService');
+  return extractAudioDesignVideoKeyframes(file, { onProgress, videoRange: { start, end } });
 }
 export async function analyzeBatchRequirements(input: Awaited<ReturnType<typeof prepareSfxBatchInput>> & { pointTime?: number; pointEndTime?: number; rangeReview?: boolean; videoDuration?: number }, onProgress: (message: string) => void) {
   const result = await generateRequirementsInBackground(input, onProgress, { endpoint: '/api/ai/sfx-batch/analyze', maxWaitMs: SFX_BATCH_VIDEO_JOB_TIMEOUT_MS + 60_000 });

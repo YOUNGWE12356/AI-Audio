@@ -202,7 +202,7 @@ export function SfxLibraryNamingControls() {
           </button>
         </>}
       </div>
-      <p className="text-[11px] text-slate-500">默认保留原名。GPT 分批听音，每份最多 36 秒，按听音计费。音效用 Sfx，音乐用 Bgm，环境用 Amb。确认应用时空格自动转为下划线。</p>
+      <p className="text-[11px] text-slate-500">默认保留原名。GPT 分批听音，每份整段读取，最长 20 分钟，按听音计费。音效用 Sfx，音乐用 Bgm，环境用 Amb。确认应用时空格自动转为下划线。</p>
       <p className="text-[11px] text-slate-500">已勾选 {naming.selected.length} 个 · 待生成 {naming.pending.length} 个 · 已有建议 {naming.changes.length} 个</p>
       {naming.notice && <p role="status" className="text-xs text-emerald-700">{naming.notice}</p>}
       {naming.error && <p role="alert" className="text-xs text-rose-600">{naming.error}</p>}

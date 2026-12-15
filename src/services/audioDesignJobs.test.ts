@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createAudioDesignJobs } from './audioDesignJobsServer';
-import { selectAudioDesignFrames, type AudioDesignJob } from './audioDesignJobs';
+import { overviewFrameCount, type AudioDesignJob } from './audioDesignJobs';
 
 const result = { bgmRecommendations: [{ style: 'test' }], sfxSchemes: [] } as unknown as AudioDesignJob['result'];
 async function fixture(execute: Parameters<typeof createAudioDesignJobs<any>>[0]['execute'], timeoutMs?: number) {
@@ -75,10 +75,8 @@ test('cancel and deadline abort the actual inference and release the reservation
   } finally { await f.close(); }
 });
 
-test('music reuses evenly spaced cached frames including clip ends; SFX retains action detail', () => {
-  const frames = Array.from({ length: 24 }, (_, timestamp) => ({ timestamp }));
-  assert.deepEqual(selectAudioDesignFrames(frames, 24, true).map(f => f.timestamp), [0, 8, 15, 23]);
-  assert.equal(selectAudioDesignFrames(frames, 80, true).length, 6);
-  assert.equal(selectAudioDesignFrames(frames, 140, true).length, 8);
-  assert.equal(selectAudioDesignFrames(frames, 24, false), frames);
+test('fallback has a dense overview even for short clips and caps long uploads', () => {
+  assert.equal(overviewFrameCount(5),32);
+  assert.equal(overviewFrameCount(30),60);
+  assert.equal(overviewFrameCount(180),96);
 });

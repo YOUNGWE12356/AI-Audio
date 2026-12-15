@@ -12,8 +12,8 @@ export async function reviewAudio(body: any, signal?: AbortSignal) {
   const coverage: number[] = [];
   const parts = body.files.flatMap((file: any, index: number) => {
     const evidence = validateAudioEvidence(file?.audioMetrics);
-    coverage.push(validateDesignPreview(file.data, evidence.analyzedSeconds));
-    return [{ text: `样本 ${index ? 'B' : 'A'}，本地检测数据 ${JSON.stringify(evidence)}。超过36秒时只提供检测范围首中尾各12秒，不把拼接点当成原声变化。` }, { designAudioWav: file.data }];
+    coverage.push(validateDesignPreview(file.data, evidence.sourceDuration));
+    return [{ text: `样本 ${index ? 'B' : 'A'}，本地检测数据 ${JSON.stringify(evidence)}。附带完整原声，指标覆盖范围见 analyzedSeconds。` }, { designAudioWav: file.data }];
   });
   const properties = { summary: { type:'string' }, findings: { type:'array', items: { type:'string' } }, prompt: { type:'string' }, englishPrompt: { type:'string' } };
   const response = await generateAiContent({ signal, timeoutMs: 130000, contents: [

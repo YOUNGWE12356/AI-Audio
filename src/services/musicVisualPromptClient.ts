@@ -1,4 +1,4 @@
-import { extractVideoKeyframes, prepareFilesForAnalysis, type PreparedAnalysisMedia } from '../utils/mediaPreparation';
+import { prepareFilesForAnalysis, type PreparedAnalysisMedia } from '../utils/mediaPreparation';
 
 export function getMusicVisualClipboardImage(clipboard: Pick<DataTransfer, 'files' | 'items'>): File | null {
   // Browsers may expose the same screenshot through both files and items.
@@ -26,24 +26,13 @@ export async function generateMusicPromptFromVisual(file: File, options: {
   requirements: string; duration: number; instrumental: boolean; signal: AbortSignal; onProgress: (message: string) => void;
 }): Promise<string> {
   const sourceType = validateMusicVisualFile(file);
-  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(150_000)]);
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(420_000)]);
   signal.throwIfAborted();
   let files: PreparedAnalysisMedia[];
   if (sourceType === 'video') {
-    options.onProgress('正在提取视频画面…');
     const videoFile = file.type.startsWith('video/') ? file : new File([file], file.name, { type: 'video/mp4' });
-    try {
-      const frames = await extractVideoKeyframes(videoFile, { maxFrames: 8, maxDimension: 960, jpegQuality: 0.78, signal,
-        onProgress: (done, total) => options.onProgress(`正在提取视频画面 ${done}/${total}…`) });
-      const soundtrack = await (await import('./soundtrackClient')).prepareSoundtrack(videoFile);
-      files = frames.map((frame, i) => ({ soundtrack: i === 0 ? soundtrack : undefined, data: frame.base64, mimeType: 'image/jpeg', label: `视频关键帧，时间 ${frame.timestamp} 秒` }));
-    } catch (error) {
-      signal.throwIfAborted();
-      options.onProgress('浏览器无法解码，正在上传视频提取画面…');
-      const { extractAudioDesignVideoKeyframes } = await import('./aiService');
-      const frames = await extractAudioDesignVideoKeyframes(videoFile, { signal, onProgress: options.onProgress });
-      files = frames.slice(0, 8);
-    }
+    const { extractAudioDesignVideoKeyframes } = await import('./aiService');
+    files = await extractAudioDesignVideoKeyframes(videoFile, { signal, onProgress: options.onProgress });
   } else {
     const imageFile = file.type.startsWith('image/') ? file : new File([file], file.name, { type: 'image/png' });
     try {

@@ -13,7 +13,7 @@ export async function extractSoundtrack(binary: string, file: string, start: num
       const { stdout } = await run(binary, ['-nostdin','-loglevel','error','-protocol_whitelist','file,pipe',
         '-format_whitelist','mp3,wav,ogg,mov,flac,aac,matroska,webm,avi,asf,mpeg,mpegts,aiff',
         '-ss', String(range.start), '-i', file, '-map', '0:a:0','-vn','-t', String(range.end - range.start),
-        '-ar','16000','-ac','1','-f','s16le','pipe:1'], { encoding: 'buffer', windowsHide: true, timeout: 20000, maxBuffer: 1200000, signal });
+        '-ar','16000','-ac','1','-f','s16le','pipe:1'], { encoding: 'buffer', windowsHide: true, timeout: 90000, maxBuffer: 1200 * 32000, signal });
       if (!stdout.length) continue;
       const header = Buffer.alloc(44);
       header.write('RIFF'); header.writeUInt32LE(stdout.length + 36, 4); header.write('WAVEfmt ', 8);

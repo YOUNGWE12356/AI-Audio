@@ -1,15 +1,9 @@
-export const createSemanticAnalysisClip = (buffer: AudioBuffer, maxSeconds = 36, targetSampleRate = 16000) => {
-  const segmentCount = buffer.duration > maxSeconds ? 3 : 1;
-  const totalDuration = Math.min(buffer.duration, maxSeconds);
-  const segmentDuration = Math.max(totalDuration / segmentCount, 1 / targetSampleRate);
-  const segmentStarts = segmentCount === 1
-    ? [0]
-    : [
-        0,
-        Math.max(0, (buffer.duration - segmentDuration) / 2),
-        Math.max(0, buffer.duration - segmentDuration),
-      ];
-  const frameCount = Math.max(1, Math.floor(totalDuration * targetSampleRate));
+export const MAX_LISTEN_SECONDS = 1200;
+export const createSemanticAnalysisClip = (buffer: AudioBuffer, maxSeconds = MAX_LISTEN_SECONDS, targetSampleRate = 16000) => {
+  if (!Number.isFinite(buffer.duration) || buffer.duration <= 0 || buffer.duration > Math.min(maxSeconds, MAX_LISTEN_SECONDS)) {
+    throw new Error('单份音频直读支持最长 20 分钟，请分段后分析。');
+  }
+  const frameCount = Math.max(1, Math.floor(buffer.duration * targetSampleRate));
   const wavBuffer = new ArrayBuffer(44 + frameCount * 2);
   const view = new DataView(wavBuffer);
   const writeString = (offset: number, value: string) => {
@@ -36,11 +30,7 @@ export const createSemanticAnalysisClip = (buffer: AudioBuffer, maxSeconds = 36,
     (_, index) => buffer.getChannelData(index),
   );
   for (let index = 0; index < frameCount; index += 1) {
-    const outputSeconds = index / targetSampleRate;
-    const segmentIndex = Math.min(segmentStarts.length - 1, Math.floor(outputSeconds / segmentDuration));
-    const segmentOffsetSeconds = outputSeconds - segmentIndex * segmentDuration;
-    const sourceSeconds = segmentStarts[segmentIndex] + segmentOffsetSeconds;
-    const sourceIndex = Math.min(buffer.length - 1, Math.floor(sourceSeconds * buffer.sampleRate));
+    const sourceIndex = Math.min(buffer.length - 1, Math.floor(index * buffer.sampleRate / targetSampleRate));
     const sample = channels.reduce((sum, channel) => sum + (channel[sourceIndex] || 0), 0)
       / Math.max(channels.length, 1);
     const clamped = Math.max(-1, Math.min(1, sample));
@@ -53,6 +43,7 @@ export const createSemanticAnalysisClip = (buffer: AudioBuffer, maxSeconds = 36,
 // Use the same bounded PCM representation for browser and MCP design requests.
 export async function createDesignAudioPreview(buffer: AudioBuffer) {
   const bytes = new Uint8Array(await createSemanticAnalysisClip(buffer).arrayBuffer());
+  if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
   let binary = '';
   for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
   return btoa(binary);

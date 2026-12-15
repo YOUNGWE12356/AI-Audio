@@ -155,8 +155,14 @@ type NamingResponseItem = { index: number; scene: string; mood: string;
 const requestAudioSemanticMusicNaming = async (items: MusicNamingItem[]) => {
   const output: NamingResponseItem[] = [];
   let model: string | undefined;
-  for (let offset = 0; offset < items.length; offset += 10) {
-    const batch = items.slice(offset, offset + 10);
+  for (let offset = 0; offset < items.length;) {
+    const batch: MusicNamingItem[] = [];
+    let bytes = 0;
+    for (const item of items.slice(offset, offset + 10)) {
+      bytes += (item.data?.length ?? 0) * 0.75;
+      if (batch.length && bytes > 63 * 1024 * 1024) break;
+      batch.push(item);
+    }
     try {
       const response = await fetch('/api/ai/music-analysis-naming', {
         method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -177,6 +183,7 @@ const requestAudioSemanticMusicNaming = async (items: MusicNamingItem[]) => {
         namingCategory: 'Uncertain_Manual', confidence: '低' as const, reason: '',
         error: error?.name === 'TimeoutError' ? 'GPT 命名分析超时，请重试。' : error?.message || 'GPT 命名分析失败。' })));
     }
+    offset += batch.length;
   }
   return { model, items: output };
 };
@@ -434,7 +441,7 @@ export default function MusicAnalysisNaming() {
           <div>
             <h2 className="text-lg font-black text-slate-900">音乐分析命名</h2>
             <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-500">
-              本地检测 BPM、调式与频谱（最长前 5 分钟），GPT 深度听音（最多 36 秒），结合实测指标判断情绪和适用场景。新名称可选择包含原文件名、编号、情绪、场景、调式和 BPM；情绪与场景均可手动修改。
+              本地检测 BPM、调式与频谱（最长前 5 分钟），GPT 整段听音（每份最长 20 分钟），结合实测指标判断情绪和适用场景。新名称可选择包含原文件名、编号、情绪、场景、调式和 BPM；情绪与场景均可手动修改。
             </p>
           </div>
           <div className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-100 bg-slate-50 p-2 text-[10px] font-bold text-slate-500">

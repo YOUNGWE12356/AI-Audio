@@ -7,6 +7,7 @@ export type VideoAnalysisInput = {
 };
 export type VideoTrackProgress = {
   status: 'pending' | 'running' | 'completed' | 'failed'; completed: number; total: number;
+  mediaMode?: 'native' | 'frames';
   detail: string; clips?: any[];
 };
 export type VideoAnalysisJob = {

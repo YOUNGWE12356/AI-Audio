@@ -39,7 +39,7 @@ export function createMcpAudioTools(c: AgentToolContext) {
   const audioReference = async (id: string) => {
     const asset = c.asset(id);
     if (!asset.mimeType.startsWith('audio/')) throw new Error('请选择音频。');
-    const soundtrack = await extractSoundtrack(process.env.FFMPEG_PATH || ffmpegStatic || 'ffmpeg', c.filePath(asset), 0, asset.duration || 36);
+    const soundtrack = await extractSoundtrack(process.env.FFMPEG_PATH || ffmpegStatic || 'ffmpeg', c.filePath(asset), 0, asset.duration || 1200);
     if (!soundtrack.length) throw new Error('无法获得原声，请确认音轨和 GPT 原生听音配置。');
     return { mimeType: 'audio/wav', data: '', soundtrack };
   };
@@ -134,7 +134,7 @@ export function createMcpAudioTools(c: AgentToolContext) {
       const url = result.audioUrl || result.url;
       return { ...result, asset: await c.register(url, a.name || '联网音效.wav', false) };
     }));
-  add('analyze_sfx_batch', '从参考音频、视频、需求表截图、文档或文字整理逐条音效需求（描述、关键词、时长、命名、时间范围），与批量制作页同一分析流程。文档可TXT/CSV/XLSX/DOCX，传assetId；视频保留密集动作采样。',
+  add('analyze_sfx_batch', '从参考音频、视频、需求表截图、文档或文字整理逐条音效需求（描述、关键词、时长、命名、时间范围），与批量制作页同一分析流程。文档可TXT/CSV/XLSX/DOCX，传assetId；视频优先直读，网关不支持时密集采样并保留可用原声。',
     { assetId: s, text: s, instructions: s }, [], async a => {
       let files: any[] = [], text = a.text || '', sourceType = 'table', videoDuration: number | undefined;
       if (a.assetId) {
@@ -199,12 +199,11 @@ export function createMcpAudioTools(c: AgentToolContext) {
       }
       return c.request('/api/ai/music-analysis-naming', { items });
     });
-  add('visual_music_prompt', '依据图片或视频画面分析配乐，并生成英文配乐提示词。',
+  add('visual_music_prompt', '依据图片或原视频分析配乐，并生成中文配乐提示词。',
     { assetId: s, requirements: s, duration: n, instrumental: b }, ['assetId'], async a => {
       const asset = c.asset(a.assetId);
       const prepared = asset.mimeType.startsWith('video/') ? await frames(a.assetId) : [await image(a.assetId)];
-      const selected = prepared.length <= 8 ? prepared : Array.from({ length: 8 }, (_, i) => prepared[Math.round(i * (prepared.length - 1) / 7)]);
-      return c.request('/api/ai/music-prompt/from-visual', { files: selected,
+      return c.request('/api/ai/music-prompt/from-visual', { files: prepared,
         sourceType: asset.mimeType.startsWith('video/') ? 'video' : 'image', requirements: a.requirements || '', duration: a.duration || 30, instrumental: a.instrumental !== false });
     });
   const semantic = tools.find(t => t.name === 'semantic_audio_analysis')!;

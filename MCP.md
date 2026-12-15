@@ -80,11 +80,11 @@ curl --fail -H "Authorization: Bearer <个人令牌>" \
 
 音效批量制作可上传需求截图、文档、音频或视频 → `analyze_sfx_batch` → 修改返回的需求 → `produce_sfx_batch` → 试听 → `process_audio`裁剪 → `package_files`下载。搜索模式与网页复用Envato30%、其他三库合计30%、全网40%及来源互补逻辑；中文关键词在搜索时提炼为1～2个英文检索词，生成时保留完整音效描述。原有搜索费之外，原生听音按每次模型请求的音频 Token 计费，默认 10 积分起。回退AI生成按实际生成计费，不是所有批量任务固定只扣1分。
 
-使用 `review_audio` 时传入 `assetId` 和 `task`，可选 `comparisonAssetId` 与 `context`。任务包含 `music`、`sfx`、`voice`、`mix`、`compare`、`midi`、`stems`、`transcript`、`library`。每份样本从前 5 分钟取最多 36 秒，结果含 `coverage`、`summary`、`findings`、`prompt` 和 `englishPrompt`。库内相似音另返回 `matches`，候选听音另计。分析依据为 `audio` 表示模型收到了原声，`metrics` 表示仅解读指标。配音核对请在 `context` 中提供原稿。
+使用 `review_audio` 时传入 `assetId` 和 `task`，可选 `comparisonAssetId` 与 `context`。任务包含 `music`、`sfx`、`voice`、`mix`、`compare`、`midi`、`stems`、`transcript`、`library`。整段提交每份样本，单份最长 20 分钟，单次请求解码后音频合计不超过 64 MiB，结果含 `coverage`、`summary`、`findings`、`prompt` 和 `englishPrompt`。库内相似音另返回 `matches`，候选听音另计。分析依据为 `audio` 表示模型收到了原声，`metrics` 表示仅解读指标。配音核对请在 `context` 中提供原稿。
 
 `sound_requirements` 可传 `audioAssetId`、`videoAssetId` 或 `imageAssetId` 之一。音效库命名按类别使用 `Sfx_`（音效）、`Bgm_`（音乐）、`Amb_`（环境），单词和编号用下划线连接，保留原扩展名。听音命名请为同批每个 `ucs_metadata.items[]` 提供 `assetId`，每批最多 10 份。省略素材时仅处理名称。
 
-视频分析结合带时间戳的画面与可用原声。概览取最多 36 秒，长视频取首、中、尾各 12 秒，视频声音制作分段音效与字幕任务读取相应时段。缺少音轨时保留画面分析。分段任务按实际请求次数和用量计费。
+视频分析优先提交原视频，并校验模型返回的画面及可用原声读取记录。模型自行选择实际读取区间。网关明确不支持时回退到带时间戳的密集画面和连续原声，视频声音制作按音效分段和字幕批次提供相应时段。无音轨时仅分析画面。`audio_design` 的 `videoAnalysis.mode` 中 `native` 表示视频直读，`frames` 表示回退。分段任务按实际请求次数和用量计费。
 
 制作流程为上传视频 → `analyze_video`分别分析所需轨道 → 配乐/音效/配音生成工具逐条生成 → 试听/修改 → 用户明确需要导出时调用 `mix_timeline`，可再 `export_timeline_stems`。远程MCP不操作网页按钮，不会自动打开或跳转工作台。
 

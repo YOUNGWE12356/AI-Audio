@@ -1,3 +1,4 @@
+import { VIDEO_REFERENCE } from './nativeVideo';
 import { soundtrackParts } from './listeningParts';
 import express from 'express';
 import { generateAiContent, SchemaType } from './aiGateway';
@@ -18,6 +19,10 @@ export function normalizeMusicVisualInput(body: any, maxFrames = MAX_MUSIC_VISUA
   if (!Number.isFinite(duration) || duration < 10 || duration > 60) throw invalid('音乐生成时长需为 10～60 秒。');
   let total = 0;
   const files = body.files.map((file: any) => {
+    if (body.sourceType === 'video' && body.files.length === 1 && file?.mimeType === VIDEO_REFERENCE &&
+        typeof file.data === 'string' && /^[a-f0-9-]{36}$/i.test(file.data)) {
+      return { mimeType: VIDEO_REFERENCE, data: file.data, label: String(file.label || '视频').slice(0, 300), soundtrack: undefined };
+    }
     if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.mimeType) || typeof file.data !== 'string') {
       throw invalid('分析素材必须是压缩后的图片或视频关键帧，不支持音频。');
     }
@@ -46,8 +51,8 @@ export async function analyzeMusicVisualPrompt(body: unknown, signal?: AbortSign
   const response = await generateAiContent({
     signal, timeoutMs: 90_000,
     contents: [{ parts: [
-      { text: `你是影视与游戏配乐制作人。观察下方${input.sourceType === 'video' ? '按时间顺序提供的视频关键帧' : '图片'}，生成一条供用户查看和修改的简体中文配乐提示词。此步骤只输出中文，用户点击生成音乐时系统会自动转换为英文。
-分析画面主题、视觉风格、氛围、叙事情绪与可见动作节奏；${input.files[0].soundtrack?.length ? '结合原声节奏和对白密度给配乐留白' : '不要分析或声称听到原声'}，不要输出音效或对白。静态图片不能推断实际运动速度；关键帧只支持粗略的节奏建议，不承诺逐帧同步。推荐 BPM 是创作建议，不能声称测得画面动作速度。
+      { text: `你是影视与游戏配乐制作人。观察下方${input.sourceType === 'video' ? '视频素材' : '图片'}，生成一条供用户查看和修改的简体中文配乐提示词。此步骤只输出中文，用户点击生成音乐时系统会自动转换为英文。
+分析画面主题、视觉风格、氛围、叙事情绪与可见动作节奏；${input.files[0].mimeType === VIDEO_REFERENCE || input.files[0].soundtrack?.length ? '如有音轨则结合原声节奏和对白密度给配乐留白' : '不要分析或声称听到原声'}，不要输出音效或对白。静态图片不能推断实际运动速度；关键帧只支持粗略的节奏建议，不承诺逐帧同步。推荐 BPM 是创作建议，不能声称测得画面动作速度。
 内部编曲参考：界面“期望生成时长”当前为 ${input.duration} 秒，仅据此判断音乐展开与收尾的复杂度。实际长度由音乐生成接口的独立时长参数控制，不要把总时长、多少秒或多少分钟写入返回的提示词，任何字段（包括用途、结构/结尾）都不要重复时长；已有描述中的总时长也不保留，但必须保留 BPM 速度。${input.instrumental ? '必须明确：纯音乐背景配乐，无人声、无对白、无歌词。' : '允许原创人声歌曲风格，但只输出风格方向，不输出歌词。'}
 借鉴 AI 音频设计的整曲音乐生成词写法，输出一套完整且统一的配乐方向，用分号连接以下短语，保留字段标签：
 用途：实际使用场景；风格：具体曲风与情绪短语；情绪/能量：整曲感受与能量走势；配器：3～5个核心乐器及主奏、节奏、铺底分工（无鼓时不强加鼓组）；速度：快慢听感及合理的 BPM 小范围；调性：标准英文音名加 major/minor，如 D major；旋律/混音：主题或动机强弱、空间与对白/音效留白；结构/结尾：整曲展开、循环需求与收尾方式；${input.instrumental ? '' : '人声：整曲音色与唱法；'}排除：用户禁止元素及不合适的1～2类音色或编排。

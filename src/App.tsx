@@ -8,13 +8,10 @@ import React, { lazy, Suspense, useState, useRef, useEffect, useCallback } from 
 import { Menu } from 'lucide-react';
 import {
   analyzeAudioDesign,
-  analyzeAudioDesignPreuploadedVideo,
-  analyzeAudioDesignVideo,
   AudioDesignMedia,
   AudioDesignScope,
   AudioDesignResult,
   createEnglishMusicPromptForElevenLabs,
-  extractAudioDesignVideoKeyframes,
   preuploadAudioDesignVideo,
   regenerateLyrics,
   translateTextToLanguage,
@@ -474,8 +471,7 @@ export default function App() {
       }
     });
 
-    // Start server-side frame extraction while the user prepares the request.
-    // Quick/game analysis already uses local keyframes.
+    // Stage the original video without sampling it.
     if (!hasAiTextModel || !(target.video || target.avatar || target.gift || target.activity)) {
       preuploadAbortControllersRef.current.forEach(controller => controller.abort('not-professional'));
       preuploadAbortControllersRef.current.clear();
@@ -505,7 +501,7 @@ export default function App() {
       updatePreuploadState(item.id, {
         status: 'uploading',
         progress: 0,
-        message: '正在后台上传并准备视频画面...',
+        message: '正在后台上传原视频...',
       });
 
       const preuploadPromise = preuploadAudioDesignVideo(item.file, {
@@ -524,9 +520,10 @@ export default function App() {
             status: 'ready',
             progress: 100,
             uploadId: upload.uploadId,
+            expiresAt: upload.expiresAt,
             message: upload.optimized
               ? '视频分析副本已准备好。'
-              : '视频分析画面已准备好。',
+              : '原视频已就绪。',
           });
         })
         .catch((error) => {
@@ -536,7 +533,7 @@ export default function App() {
             status: 'error',
             progress: 0,
             error: detail,
-            message: '预上传失败，点击分析时会尝试直接提取关键帧。',
+            message: '预上传失败，点击分析时将重新上传原视频。',
           });
         })
         .finally(() => {
@@ -1012,7 +1009,6 @@ export default function App() {
     }
 
     const videoFiles = files.filter(item => item.type.startsWith('video/'));
-    const hasLargeVideo = videoFiles.some(item => item.file.size > 50 * 1024 * 1024);
     const wantsProfessionalVideo = Boolean(target.video || target.avatar || target.gift || target.activity);
     const needsProfessionalVideoAnalysis = wantsProfessionalVideo && Boolean(scope.sfx);
     if (needsProfessionalVideoAnalysis && videoFiles.length > 0 && (videoFiles.length !== 1 || files.length !== 1)) {
@@ -1028,10 +1024,9 @@ export default function App() {
     setError(null);
 
     try {
-      const useProfessionalVideo = needsProfessionalVideoAnalysis && videoFiles.length === 1;
       const waitForReadyPreupload = async (fileItem: FileItem) => {
         const latestBeforeWait = filesRef.current.find(item => item.id === fileItem.id) || fileItem;
-        if (latestBeforeWait.preupload?.status === 'ready' && latestBeforeWait.preupload.uploadId) {
+        if (latestBeforeWait.preupload?.status === 'ready' && latestBeforeWait.preupload.uploadId && (latestBeforeWait.preupload.expiresAt ?? 0) > Date.now() + 10_000) {
           return latestBeforeWait.preupload.uploadId;
         }
 
@@ -1057,127 +1052,17 @@ export default function App() {
         return null;
       };
 
-      const prepareFilesWithServerVideoKeyframes = async (stagePrefix: string) => {
-        const prepared: AudioDesignMedia[] = [];
-        for (let index = 0; index < files.length; index += 1) {
-          const item = files[index];
-          const prefix = `${index + 1}/${files.length}`;
-          if (item.type.startsWith('video/')) {
-            setAnalysisStage(`${stagePrefix}，正在服务器提取关键帧（${prefix}）...`);
-            prepared.push(...await extractAudioDesignVideoKeyframes(item.file, {
-              signal: controller.signal,
-              onProgress: setAnalysisStage,
-            }));
-            continue;
-          }
-
-          prepared.push(...await prepareFilesForAnalysis([item.file], {
-            includeAudioPreview: true,
-            signal: controller.signal,
-            onProgress: (message) => setAnalysisStage(`${message}（${prefix}）`),
-          }));
-        }
-        return prepared;
-      };
-
-      const canUseSingleVideoPreupload = videoFiles.length === 1 && files.length === 1;
-      let res: AudioDesignResult;
-
-      if (useProfessionalVideo) {
-        try {
-          const preuploadId = canUseSingleVideoPreupload
-            ? await waitForReadyPreupload(videoFiles[0])
-            : null;
-          if (preuploadId) {
-            setAnalysisStage('分析画面已准备好，正在生成音频方案...');
-            res = await analyzeAudioDesignPreuploadedVideo(
-              preuploadId,
-              requirements,
-              target,
-              isInstrumental,
-              {
-                signal: controller.signal,
-                analysisMode: 'professional',
-                scope,
-                onProgress: setAnalysisStage,
-              },
-            );
-          } else {
-            setAnalysisStage('正在上传视频并提取分析画面...');
-            res = await analyzeAudioDesignVideo(
-              videoFiles[0].file,
-              requirements,
-              target,
-              isInstrumental,
-              {
-                signal: controller.signal,
-                onProgress: setAnalysisStage,
-                scope,
-              },
-            );
-          }
-        } catch (videoAnalysisError) {
-          if (controller.signal.aborted) throw videoAnalysisError;
-          // Only recover preparation/upload failures. A submitted model task must
-          // never silently start another paid inference through the fallback path.
-          if (!(videoAnalysisError as any)?.preparationFailure) throw videoAnalysisError;
-          console.warn('Full video analysis failed; falling back to server keyframes:', videoAnalysisError);
-          const fileData = await prepareFilesWithServerVideoKeyframes('完整视频处理失败，正在改用关键帧继续分析');
-          setAnalysisStage('正在用服务器关键帧生成音频方案...');
-          res = await analyzeAudioDesign(
-            fileData,
-            requirements,
-            target,
-            isInstrumental,
-            { signal: controller.signal, scope, onProgress: setAnalysisStage },
-          );
-        }
-      } else {
-        // Reuse the video already uploaded during selection. Previously music-
-        // only analysis uploaded the same large file a second time for keyframes.
-        const readyUploadId = canUseSingleVideoPreupload
-          ? await waitForReadyPreupload(videoFiles[0])
-          : null;
-        if (readyUploadId) {
-          try {
-            res = await analyzeAudioDesignPreuploadedVideo(readyUploadId, requirements, target, isInstrumental,
-              { signal: controller.signal, scope, onProgress: setAnalysisStage });
-          } catch (preuploadError) {
-            if (controller.signal.aborted || !(preuploadError as any)?.preparationFailure) throw preuploadError;
-          }
-        }
-        if (!res) {
-          // Fast mode reduces videos to compact keyframes and resizes images.
-          let fileData: AudioDesignMedia[] | null = null;
-          try {
-            fileData = hasLargeVideo
-              ? await prepareFilesWithServerVideoKeyframes('视频超过 50MB，正在使用服务器轻量关键帧分析')
-              : await prepareFilesForAnalysis(files.map(item => item.file), {
-                  includeAudioPreview: true,
-                  signal: controller.signal,
-                  onProgress: setAnalysisStage,
-                });
-          } catch (prepareError) {
-            if (videoFiles.length === 0 || controller.signal.aborted) {
-              throw prepareError;
-            }
-
-            console.warn('Local video keyframe extraction failed; falling back to server keyframes:', prepareError);
-            fileData = await prepareFilesWithServerVideoKeyframes('浏览器抽帧失败');
-          }
-
-          if (fileData) {
-            setAnalysisStage('素材已准备好，正在请求 GPT 生成音频方案...');
-            res = await analyzeAudioDesign(
-              fileData,
-              requirements,
-              target,
-              isInstrumental,
-              { signal: controller.signal, scope, onProgress: setAnalysisStage },
-            );
-          }
-        }
+      const fileData: AudioDesignMedia[] = [];
+      for (const item of files) {
+        const id = item.type.startsWith('video/') ? await waitForReadyPreupload(item) : null;
+        if (id) fileData.push({ mimeType: 'video/reference', data: id, label: `视频 ${item.file.name}` });
+        else fileData.push(...await prepareFilesForAnalysis([item.file], {
+          includeAudioPreview: true, signal: controller.signal, onProgress: setAnalysisStage,
+        }));
       }
+      setAnalysisStage('素材已准备好，正在请求 GPT 生成音频方案…');
+      const res = await analyzeAudioDesign(fileData, requirements, target, isInstrumental,
+        { signal: controller.signal, scope, onProgress: setAnalysisStage });
       
       if (
         !res

@@ -28,7 +28,7 @@ export default function ListeningReview({ task, context = '', apply }: { task: L
   return <details className="my-2 max-h-[44vh] shrink-0 overflow-auto rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700">
     <summary className="cursor-pointer font-semibold text-emerald-700">{listeningTasks[task][0]}</summary>
     <div className="mt-3 space-y-2">
-      <p>选择 1–2 份音频。GPT 听取每份前 5 分钟内最多 36 秒，按听音计费，10 积分起。{task === 'library' && '按关键词初筛最多 5 条并与第一份原声对比，候选听音另计积分。'}</p>
+      <p>选择 1–2 份音频。GPT 听取完整音频，每份最长 20 分钟，按听音计费，10 积分起。{task === 'library' && '按关键词初筛最多 5 条并与第一份原声对比，候选听音另计积分。'}</p>
       <input type="file" accept="audio/*" multiple disabled={busy} className="w-full" onChange={event => {
         const next = Array.from(event.target.files || []); setResult(null); setFiles(next); setError(next.length > 2 ? '最多选择两份音频。' : '');
       }} />

@@ -55,15 +55,19 @@ export const extractAudioMetrics = async (c: AgentToolContext, asset: AssistantA
     const decoded = await c.save(Buffer.alloc(0), 'metrics.f32');
     try {
       c.progress?.(`正在本地检测 ${asset.name} 的节拍、调性与频谱...`);
-      await c.ffmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-i', c.filePath(asset), '-t', '300', '-vn', '-ac', '2', '-ar', '22050', '-f', 'f32le', c.filePath(decoded)]);
+      await c.ffmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-i', c.filePath(asset), '-t', includePreview ? '1201' : '300', '-vn', '-ac', '2', '-ar', '22050', '-f', 'f32le', c.filePath(decoded)]);
       const bytes = await fs.readFile(c.filePath(decoded));
       const samples = new Float32Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 4));
       const channels = [new Float32Array(Math.floor(samples.length / 2)), new Float32Array(Math.floor(samples.length / 2))];
       for (let i = 0; i < channels[0].length; i++) { channels[0][i] = samples[i * 2]; channels[1][i] = samples[i * 2 + 1]; }
       if (!channels[0].length) throw new Error('音频没有可分析的声音数据。');
       const buffer = { sampleRate: 22050, duration: channels[0].length / 22050, numberOfChannels: 2, length: channels[0].length, getChannelData: (index: number) => channels[index] } as AudioBuffer;
-      const result = analyzeDecodedAudio(buffer, asset.name);
-      return { result, data: includePreview ? await createDesignAudioPreview(buffer) : undefined, evidence: createAudioEvidence(result, Math.max(asset.duration || 0, buffer.duration)) };
+      if (includePreview && buffer.duration > 1200) throw new Error('单份音频直读最长 20 分钟，请分段分析。');
+      const length = Math.min(buffer.length, 300 * buffer.sampleRate);
+      const result = analyzeDecodedAudio({ ...buffer, length, duration: length / buffer.sampleRate,
+        getChannelData: (i: number) => channels[i].subarray(0, length) } as AudioBuffer, asset.name);
+      return { result, data: includePreview ? await createDesignAudioPreview(buffer) : undefined,
+        evidence: createAudioEvidence(result, includePreview ? buffer.duration : Math.max(asset.duration || 0, buffer.duration)) };
     } finally { await fs.unlink(c.filePath(decoded)).catch(() => undefined); }
   };
 
@@ -194,7 +198,7 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
       let screenshot: any = null;
       if (a.audioAssetId) {
         const { data, evidence } = await extractAudioMetrics(c, c.asset(a.audioAssetId), true);
-        screenshot = { mimeType: 'audio/wav', data: '', soundtrack: splitDesignPreview(data!, evidence.analyzedSeconds) };
+        screenshot = { mimeType: 'audio/wav', data: '', soundtrack: splitDesignPreview(data!, evidence.sourceDuration) };
       } else if (a.videoAssetId) {
         const result = await multipart('/api/ai/audio-design-video-keyframes', { assetId: a.videoAssetId, analysisMode: 'sfx-batch' }, { assetId: 'video' });
         screenshot = { mimeType: 'video/frames', data: '', frames: result.frames };
@@ -205,7 +209,7 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
       }
       return c.request('/api/ai/sfx-requirements', { inputText: a.inputText || '', screenshot, templateType: a.templateType || 'game_sfx_general', projectName: a.projectName });
     });
-  add('audio_design', 'AI音频设计：分析图片/视频或文字；支持听音的模型结合参考片段（前5分钟内最多36秒）和本地指标输出分析、设计文案与SUNO建议。按 audioAnalysisSources 逐份确认，local-metrics-gpt 仅解读指标，未直接听音。暂不支持PDF。',
+  add('audio_design', 'AI音频设计：分析图片/视频或文字；支持听音的模型结合完整参考音频（最长20分钟）和本地指标输出分析、设计文案与SUNO建议。按 audioAnalysisSources 逐份确认，local-metrics-gpt 仅解读指标，未直接听音。暂不支持PDF。',
     { assetIds: strings, requirements: str, target: object({ game: bool, video: bool, avatar: bool, sunnyIsland: bool, gift: bool, activity: bool }), isInstrumental: bool }, ['requirements'], async a => {
       const files = [];
       for (const id of a.assetIds || []) {
@@ -222,7 +226,7 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
       }
       return c.request('/api/ai/audio-design', { ...a, files });
     });
-  add('analyze_video', '结合带时间戳画面和可用原声分析BGM、音效、字幕时间线。须传用户完整要求。返回真实分析片段；需要逐片生成后再混音。',
+  add('analyze_video', '优先直读原视频与可用原声，网关不支持时使用密集画面与原声分析BGM、音效、字幕时间线。须传用户完整要求。返回真实分析片段；需要逐片生成后再混音。',
     { assetId: str, requirements: str, bgmEnabled: bool, sfxEnabled: bool, dubbingEnabled: bool }, ['assetId', 'requirements'], async a => {
       const asset = c.asset(a.assetId);
       if (!asset.mimeType.startsWith('video/')) throw new Error('请选择视频文件。');
@@ -349,12 +353,12 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
       }
       return c.request('/api/ai/audio-analysis/review', { files, task: a.task, context: a.context });
     });
-  add('semantic_audio_analysis', '实测音频指标并提交最多36秒原声给 GPT 深度听音。analysisBasis=audio 表示直接听音，metrics 仅指标。',
+  add('semantic_audio_analysis', '实测音频指标并提交连续完整原声（最长20分钟）给 GPT 深度听音。analysisBasis=audio 表示直接听音，metrics 仅指标。',
     { assetId: str }, ['assetId'], async a => {
       const { evidence, data } = await extractAudioMetrics(c, c.asset(a.assetId), true);
       const m = evidence.metrics;
       const form = new FormData();
-      form.append('metadata', JSON.stringify({ duration: m.duration, bpm: m.bpm.value, keyName: m.key.name, tempo: m.bpm,
+      form.append('metadata', JSON.stringify({ duration: evidence.sourceDuration, analyzedSeconds: m.duration, bpm: m.bpm.value, keyName: m.key.name, tempo: m.bpm,
         key: m.key, musicalMode: m.musicalMode, chords: m.chords, audioProfile: m.audioProfile }));
       form.append('audio', new Blob([new Uint8Array(Buffer.from(data!, 'base64'))], { type: 'audio/wav' }), 'preview.wav');
       const result = await c.request('/api/ai/audio-analysis/semantic', form);
@@ -429,7 +433,7 @@ export function createAssistantTools(c: AgentToolContext): AgentTool[] {
       for (const item of a.items) {
         const reference = item.assetId ? await extractAudioMetrics(c, c.asset(item.assetId), true) : null;
         items.push({ id: item.id, originalName: item.originalName, path: item.path || '', size: item.size || '', type: item.type || 'audio',
-          ...(reference ? {soundtrack: splitDesignPreview(reference.data!, reference.evidence.analyzedSeconds)} : {}) });
+          ...(reference ? {soundtrack: splitDesignPreview(reference.data!, reference.evidence.sourceDuration)} : {}) });
       }
       return c.request('/api/ai/optimize-metadata', { items });
     });

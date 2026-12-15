@@ -584,7 +584,7 @@ export default function AudioDirector({
                   <Upload className="w-8 h-8 text-slate-400 group-hover:text-emerald-600 transition-colors" />
                   <p className="text-xs font-bold text-slate-700">拖拽文件到这里，或点击浏览</p>
                   <p className="text-[10px] text-slate-400">支持图片、视频和音频；视频/音频最大 100MB，图片最大 20MB；截图可直接粘贴</p>
-                  <p className="text-[10px] text-slate-400">参考音频在前 5 分钟内取样，最多上传 36 秒供模型听音。未启用听音时仅解读指标。</p>
+                  <p className="text-[10px] text-slate-400">视频优先直读，不支持时使用密集画面和可用原声。参考音频整段提交，单份最长 20 分钟。未启用听音时仅解读指标。</p>
                 </div>
               )}
             </div>
@@ -912,6 +912,12 @@ export default function AudioDirector({
           {/* Results Render Area */}
           {!loading && result && (
             <div className="space-y-5">
+              {result.videoAnalysis && (
+                <p className="text-xs text-slate-500">
+                  {result.videoAnalysis.mode === 'native' ? '原视频直读' : `视频回退分析 · ${result.videoAnalysis.frameCount} 张画面`}
+                  {result.videoAnalysis.hasAudio ? ' · 含原声' : ' · 仅画面'} · {result.videoAnalysis.model}
+                </p>
+              )}
               {Boolean(result.audioAnalysisSources?.length) && (
                 <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                   <h3 className="text-sm font-bold text-slate-800">参考音频分析</h3>
@@ -919,7 +925,7 @@ export default function AudioDirector({
                     <p key={index} className="break-words text-xs leading-relaxed text-slate-500">
                       {source.sourceName} · 已检测 {source.analyzedSeconds.toFixed(1)} / {source.sourceDuration.toFixed(1)} 秒 · {' '}
                       {source.method === 'audio-preview-gpt' && source.previewSeconds
-                        ? <span className="font-semibold text-emerald-700">模型听音 {source.previewSeconds.toFixed(1)} 秒{source.analyzedSeconds > 36 && '（检测范围内首、中、尾各 12 秒）'}</span>
+                        ? <span className="font-semibold text-emerald-700">模型听音 {source.previewSeconds.toFixed(1)} 秒</span>
                         : <span className="font-semibold text-amber-700">仅解读本地指标，未直接听音</span>}
                     </p>
                   ))}
