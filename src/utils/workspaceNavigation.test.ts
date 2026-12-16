@@ -10,6 +10,15 @@ test('restores the selected function instead of resetting to workbench on reload
   assert.equal(readWorkspaceTab({ getItem: () => { throw new Error('storage disabled'); } }), 'workbench');
 });
 
+test('both production video views honor deep links and restore the last mode', () => {
+  const lab = { getItem: () => 'video-audio-lab' };
+  const editor = { getItem: () => 'video-soundtrack' };
+  assert.equal(readWorkspaceTab(editor, '#video-audio-lab'), 'video-audio-lab');
+  assert.equal(readWorkspaceTab(lab, '#video-soundtrack'), 'video-soundtrack');
+  assert.equal(readWorkspaceTab(lab), 'video-audio-lab');
+  assert.equal(readWorkspaceTab(editor, '#unknown'), 'video-soundtrack');
+});
+
 test('production completion never navigates to workbench; explicit open-only commands still work', () => {
   const job: AssistantJob = { id: 'task', prompt: '', status: 'completed', assets: [], createdAt: '', updatedAt: '', navigation: 'workbench',
     events: [{ id: 'generate', tool: 'generate_speech', status: 'completed', message: '' }, { id: 'nav', tool: 'open_module', status: 'completed', message: '' }] };

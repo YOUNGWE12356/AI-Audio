@@ -19,7 +19,12 @@ export async function soundEffectProviderError(response: Response) {
     : [400, 422].includes(response.status) ? 'ELEVENLABS_INVALID_INPUT' : 'ELEVENLABS_UPSTREAM';
   const status = quota ? 503 : code === 'ELEVENLABS_RATE_LIMIT' ? 429
     : ['ELEVENLABS_INVALID_INPUT', 'ELEVENLABS_POLICY'].includes(code) ? 422 : 502;
-  return Object.assign(new Error(ELEVENLABS_FAILURES[code]), { code, status, upstreamStatus: response.status });
+  const inputFields = ['text', 'duration_seconds', 'prompt_influence', 'model_id', 'output_format', 'loop'];
+  const validationFields = code === 'ELEVENLABS_INVALID_INPUT' && Array.isArray(body?.detail)
+    ? inputFields.filter(field => body.detail.some((issue: { loc?: unknown } | null) =>
+      Array.isArray(issue?.loc) && issue.loc.at(-1) === field))
+    : [];
+  return Object.assign(new Error(ELEVENLABS_FAILURES[code]), { code, status, upstreamStatus: response.status, validationFields });
 }
 
 export function audioFailureDetails(error: unknown) {

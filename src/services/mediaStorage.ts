@@ -152,7 +152,7 @@ export class MediaStorage {
   }
   async prepareValue(owner: string, value: any, field = ''): Promise<any> {
     if (typeof value === 'string') {
-      if (/^(?:fileName|videoFileName|previewFileName)$/.test(field) && safeRelative(value) && this.entries(owner)[value]) {
+      if (/^(?:fileName|videoName|videoFileName|previewFileName)$/.test(field) && safeRelative(value) && this.entries(owner)[value]) {
         await this.materialize(owner, `/uploads/${value}`);
         return value;
       }
@@ -179,11 +179,11 @@ export class MediaStorage {
     if (!value || typeof value !== 'object') return value;
     return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, item]) => [key, await this.prepareValue(owner, item, key)])));
   }
-  middleware(owner: () => string): express.RequestHandler {
+  middleware(owner: () => string, internalOutput?: (req: express.Request) => boolean): express.RequestHandler {
     return (req, res, next) => {
       const id = owner(), json = res.json.bind(res);
       // These routes already manage publication and the lifetime of their own assets.
-      const managesOwnOutput = /^\/(?:mcp|api\/(?:mcp|ai\/assistant|audio\/music-separation))(?:\/|$)/.test(req.path);
+      const managesOwnOutput = internalOutput?.(req) || /^\/(?:mcp|api\/(?:mcp|ai\/assistant|audio\/music-separation))(?:\/|$)/.test(req.path);
       res.json = ((body: any) => {
         if (res.statusCode >= 400 || managesOwnOutput) return json(body);
         void this.publishValue(id, body).then(result => {

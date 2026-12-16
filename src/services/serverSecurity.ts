@@ -50,7 +50,7 @@ export function sanitizeResponse(value: any, failed = false): any {
   const taskFailed = failed || value.status === 'failed';
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
     (key === 'error' && typeof item === 'string') || (taskFailed && key === 'message')
-      ? publicRequirementsFailure(item) || '处理失败，请稍后重试。' : sanitizeResponse(item, taskFailed)]));
+      ? publicRequirementsFailure(item) || requestLimitMessage(value.code, '处理失败，请稍后重试。') : sanitizeResponse(item, taskFailed)]));
 }
 
 /** Fixed-window limiter with bounded storage; never trusts forwarded client IP headers. */

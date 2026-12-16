@@ -24,7 +24,7 @@ const canFallBack = (error: any) => {
   if (['COMPANY_POINTS_EXCEEDED', 'STORAGE_LIMIT_EXCEEDED', 'ELEVENLABS_QUOTA',
     'ELEVENLABS_AUTH', 'ELEVENLABS_POLICY', 'ELEVENLABS_INVALID_INPUT', 'SFX_INTENT_UNAVAILABLE'].includes(error?.code)) return false;
   // Access/billing/admission failures are not a reason to incur another charge.
-  if ([400, 401, 403, 409, 413, 429].includes(status)) return false;
+  if ([400, 401, 402, 403, 409, 413, 429].includes(status)) return false;
   if (error?.name === 'AbortError' || error?.code === 'ABORT_ERR') return false;
   return error?.code === 'SFX_NO_MATCHES' || error?.code === 'SFX_CAPTURE_FAILED' || error?.code === 'SFX_SEARCH_UNAVAILABLE'
     || error?.code === 'SFX_QUERY_FAILED'
@@ -32,8 +32,14 @@ const canFallBack = (error: any) => {
     || error instanceof TypeError && /fetch|network/i.test(error.message);
 };
 
+type ProductionContext = Pick<AgentToolContext, 'signal' | 'request' | 'register' | 'wait' | 'progress' | 'queueSfxSearch'> & {
+  // Optional server-side selection. Ordinary MCP searches still return all their candidates.
+  acceptTitle?: (title: string) => boolean;
+  reviewAssets?: (rankedIds: string[]) => Promise<string[]>;
+};
+
 /** One route for single and batch requests, including their fallback boundary. */
-export async function produceMcpSoundEffect(c: AgentToolContext, input: SfxProductionInput,
+export async function produceMcpSoundEffect(c: ProductionContext, input: SfxProductionInput,
   generate: (args: Record<string, any>) => Promise<unknown>) {
   c.signal.throwIfAborted();
   const mode = input.mode || 'auto';
@@ -99,7 +105,8 @@ export async function produceMcpSoundEffect(c: AgentToolContext, input: SfxProdu
     }
     // This is metadata matching, not a claim that we listened to the sound.
     const matches = createOnlineSfxRelevanceMatcher(searchQuery || '');
-    const items = mode === 'search' ? result.items : result.items.filter((item: any) => item.matchScore !== undefined || !item.title || !searchQuery || matches(item.title) > 0);
+    const items = result.items.filter((item: any) => (mode === 'search' || item.matchScore !== undefined || !item.title || !searchQuery || matches(item.title) > 0)
+      && (!c.acceptTitle || c.acceptTitle(item.title || '')));
     if (!items.length) {
       if (mode === 'auto') throw Object.assign(new Error('未搜索到与需求匹配的音效。'), { code: 'SFX_NO_MATCHES' });
       return { method: 'search' as const, requestedMode: mode, status: 'no_matches' as const,
@@ -121,10 +128,23 @@ export async function produceMcpSoundEffect(c: AgentToolContext, input: SfxProdu
         if (!canFallBack(error)) { blockingError = error; break; }
       }
     }
-    if (candidates.some(v => v.asset)) return { method: 'search' as const, requestedMode: mode, status: 'completed' as const,
+    let ranked = rankMcpSfxCandidates(candidates, searchQuery || '', intent.generationPrompt, input.duration ?? intent.suggestedDuration);
+    if (c.reviewAssets && ranked.some(v => v.asset)) {
+      if (blockingError) throw blockingError;
+      const ids = await c.reviewAssets(ranked.flatMap(v => v.asset ? [v.asset.id] : []));
+      c.signal.throwIfAborted();
+      ranked = ranked.filter(v => v.asset && ids.includes(v.asset.id)).sort((a, b) => ids.indexOf(a.asset.id) - ids.indexOf(b.asset.id));
+      if (!ranked.length) {
+        const message = '试听候选与声音要求不符。';
+        if (mode === 'auto') throw Object.assign(new Error(message), { code: 'SFX_NO_MATCHES' });
+        return { method: 'search' as const, requestedMode: mode, status: 'no_matches' as const,
+          fallback: false, searchQuery, attemptedQueries, searchBatchId, candidates: [], message };
+      }
+    }
+    if (ranked.some(v => v.asset)) return { method: 'search' as const, requestedMode: mode, status: 'completed' as const,
       fallback: false, searchQuery, attemptedQueries, searchBatchId, soundDetails: intent.soundDetails,
-      matchBasis: candidates.some(item => item.matchScore !== undefined) ? 'audio_then_metadata' : 'title_metadata_and_preview_duration',
-      candidates: rankMcpSfxCandidates(candidates, searchQuery || '', intent.generationPrompt, input.duration ?? intent.suggestedDuration),
+      matchBasis: c.reviewAssets ? 'audio_review_and_title_metadata' : candidates.some(item => item.matchScore !== undefined) ? 'audio_then_metadata' : 'title_metadata_and_preview_duration',
+      candidates: ranked,
       nextAction: '搜索文件可直接用于制作，保留来源；如试听后内容不合适，用mode=generate生成本次需求，不以之前任务的失败跳过生成。' };
     throw blockingError || lastError || Object.assign(new Error('候选音效均无法读取。'), { code: 'SFX_CAPTURE_FAILED' });
   };

@@ -4,11 +4,27 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
-import { scryptSync } from 'node:crypto';
+import { createHash, scryptSync } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import express from 'express';
 import { pcmWav } from './helpers/audioFixture';
+import { studioFeature, timelineFeature, videoSettlementFeature, videoUsageFeature } from '../src/services/videoPointBilling';
+
+test('video charges distinguish internal calls from regular tools and split shared timeline endpoints by provider', () => {
+  for (const [path, label] of [['sfx-batch/search', '联网音效搜索'], ['sfx-batch/search-query', '音效关键词'],
+    ['elevenlabs/voice', '配音'], ['elevenlabs/sound-effect', 'AI 音效']]) {
+    const endpoint = `/api/ai/${path}`;
+    assert.equal(videoUsageFeature(endpoint, {}, true, true), studioFeature(label));
+    assert.equal(videoUsageFeature(endpoint, {}, true), undefined);
+    assert.equal(videoUsageFeature(endpoint, {}, false, true), undefined);
+  }
+  assert.equal(videoUsageFeature('/api/video/generate-clip', {trackType: 'bgm'}, true, true), studioFeature('配乐'));
+  assert.equal(videoUsageFeature('/api/video/generate-clip', {trackType: 'bgm'}, true), timelineFeature('配乐'));
+  assert.equal(videoSettlementFeature(timelineFeature('AI 音效'), 'network'), timelineFeature('联网音效搜索'));
+  assert.equal(videoSettlementFeature(timelineFeature('AI 音效'), 'elevenlabs'), timelineFeature('AI 音效'));
+  assert.equal(videoSettlementFeature(timelineFeature('配音'), 'gpt'), timelineFeature('台词翻译'));
+});
 
 test('original points use persisted allowances and actual usage, protect concurrent requests and preserve audit files', { timeout: 35_000 }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'company-points-'));
@@ -37,7 +53,20 @@ test('original points use persisted allowances and actual usage, protect concurr
     if (req.body.text === 'fail') return res.status(400).json({ detail: 'fixture failure' });
     res.type('application/octet-stream').send(Buffer.alloc(48000 * 2 * 2 * 2.5));
   });
-  mock.post('/chat', (_req, res) => res.json({ output_text: '{"prompt":"door creak"}', output: [{ type: 'message', content: [{ type: 'output_text', text: '{"prompt":"door creak"}' }] }], usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 } }));
+  let chatCalls = 0;
+  let musicCalls = 0;
+  mock.post('/score', (_req, res) => {
+    musicCalls++;
+    const wav = pcmWav(3);
+    for (let offset = 44; offset < wav.length; offset += 2) wav.writeInt16LE(Math.round(5000 * Math.sin(offset / 15)), offset);
+    res.type('wav').send(wav);
+  });
+  mock.post('/chat', (req, res) => {
+    chatCalls++;
+    const text = String(req.body.input).includes('instrumental score prompt') ? '{"prompt":"Light airy strings with woodwinds and playful piano accents."}'
+      : String(req.body.input).includes('Sfx_Ui') ? '{"items":[{"id":"test","fileName":"Sfx_Door_Open"}]}' : '{"prompt":"door creak"}';
+    res.json({ output_text: text, output: [{ type: 'message', content: [{ type: 'output_text', text }] }], usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 } });
+  });
   let transcriptionCalls = 0;
   mock.post('/transcribe', express.raw({ type: () => true, limit: '20mb' }), (_req, res) => { transcriptionCalls++; res.json({ text: 'fixture' }); });
   const provider = mock.listen(0, '127.0.0.1'); await once(provider, 'listening');
@@ -52,6 +81,8 @@ test('original points use persisted allowances and actual usage, protect concurr
   const preload = path.join(directory, 'mock-provider.mjs');
   fs.writeFileSync(preload, `const original = globalThis.fetch; globalThis.fetch = (input, init) => {
     const url = String(input);
+    if (url === 'http://127.0.0.1:' + process.env.PORT + '/api/video/generate-clip') return original(input, init);
+    if (url.startsWith('https://api.elevenlabs.io/v1/music?')) return original('${providerBase}/score', init);
     if (url.startsWith('https://api.elevenlabs.io/v1/sound-generation')) return original('${providerBase}/sound', init);
     if (url.startsWith('https://api.elevenlabs.io/v1/speech-to-text')) return original('${providerBase}/transcribe', init);
     if (url.startsWith('https://mock-company-provider.test/')) return original('${providerBase}/chat', init);
@@ -150,4 +181,53 @@ test('original points use persisted allowances and actual usage, protect concurr
     assert.equal((await request(endpoint, reconnected, { text: 'hello', targetLanguage: 'English' })).status, 429, endpoint);
   }
   assert.equal((await balance(reconnected)).usedCredits, 20000);
+  const naming = { purpose: 'studio-export', items: [{ id: 'test', originalName: 'door', path: 'opening' }] };
+  const callsBefore = chatCalls;
+  const denied = await request('/api/ai/optimize-metadata', reconnected, naming);
+  assert.equal(denied.status, 429);
+  assert.equal((await denied.json()).code, 'COMPANY_POINTS_EXCEEDED');
+  assert.equal(chatCalls, callsBefore);
+  assert.equal((await request('/api/ai/optimize-metadata', bobAgain, naming)).status, 200);
+  assert.equal(chatCalls, callsBefore + 1);
+  const search = { ...usage(1), provider: 'network', userId: 'account:bob', endpoint: '/api/ai/sfx-batch/search', feature: studioFeature('联网音效搜索') };
+  fs.appendFileSync(path.join(data, 'ai-usage.jsonl'), JSON.stringify(search) + '\n');
+  const personal = await (await request('/api/usage/quota', bobAgain)).json();
+  assert.equal(personal.quota.remainingCredits, 33);
+  assert.equal(personal.quota.pendingCredits, 0);
+  assert.deepEqual(personal.videoUsage, [{ feature: studioFeature('音效命名'), points: 1 }, { feature: studioFeature('联网音效搜索'), points: 1 }]);
+  assert.deepEqual((await (await request('/api/usage/quota', reconnected)).json()).videoUsage, []);
+  assert.match(JSON.stringify(personal.videoRules), /150 分/);
+  assert.equal((await request('/api/sfx/admin/login', reconnected, { password: adminPassword })).status, 200);
+  const dashboard = await (await request('/api/usage/summary', reconnected)).json();
+  assert.deepEqual(dashboard.videoRules, personal.videoRules);
+  assert.equal(dashboard.providers.onlineSfx.features[0].feature, search.feature);
+
+  // Exercise the actual detached worker, its authenticated loopback call, and receipt replay.
+  const owner = createHash('sha256').update('account:bob').digest('hex');
+  fs.writeFileSync(path.join(data, 'private-uploads', owner, 'fixture.mp4'), 'fixture');
+  const job = { requestId: 'points-score', layerIds: ['score'], mode: 'auto', note: '', videoName: 'fixture.mp4', category: 'CG', plan: {
+    schemaVersion: 1, videoDuration: 3, soundDirection: '活泼', timingBasis: '画面', phases: [{ start: 0, end: 3, focus: '跳跃' }],
+    scope: { music: true, soundEffects: false, voiceOver: false, originalAudio: false },
+    events: [{ eventId: 'shot', picture: '跳跃', layers: [{ layerId: 'score', priority: 'core', trackType: 'bgm', role: '配乐',
+      attack: 0, hit: null, actionEnd: 3, tailEnd: 3, requirement: '轻快弦乐', exclude: [] }] }],
+  } };
+  const jobs = '/api/video/production/jobs';
+  assert.equal((await request(jobs, bobAgain, job)).status, 202);
+  for (let i = 0; i < 100; i++) {
+    const receipt = await (await request(jobs + '/points-score', bobAgain)).json();
+    if (receipt.status !== 'running') {
+      assert.equal(receipt.layers[0].status, 'completed', JSON.stringify(receipt.layers[0]) + serverErrors);
+      break;
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal((await request(jobs, bobAgain, job)).status, 200);
+  assert.equal((await request(jobs, bobAgain, { ...job, retryAttempt: 1 })).status, 200);
+  const after = await (await request('/api/usage/quota', bobAgain)).json();
+  assert.equal(after.quota.remainingCredits, 24.5);
+  assert.equal(after.quota.pendingCredits, 0);
+  assert.equal(after.videoUsage.find((row: any) => row.feature === studioFeature('配乐')).points, 7.5);
+  assert.equal(after.videoUsage.find((row: any) => row.feature === studioFeature('配乐提示词')).points, 1);
+  assert.equal(musicCalls, 1);
+  assert.equal(chatCalls, callsBefore + 2);
 });

@@ -63,6 +63,7 @@ const mergeHistoryLists = (storedItems: HistoryItem[], currentItems: HistoryItem
 
 // Modular Components
 import Sidebar from './components/Sidebar';
+import VideoWorkspaceTabs from './components/VideoWorkspaceTabs';
 import Workbench from './components/Workbench';
 
 const AudioDirector = lazy(() => import('./components/AudioDirector'));
@@ -74,11 +75,12 @@ const SettingsComponent = lazy(() => import('./components/Settings'));
 const SfxLibrary = lazy(() => import('./components/SfxLibrary'));
 const SfxRequirements = lazy(() => import('./components/SfxRequirements'));
 const VideoSoundtrack = lazy(() => import('./components/VideoSoundtrack'));
+const VideoAudioStudio = lazy(() => import('./components/VideoAudioStudio'));
 import GlobalAssistant, { AssistantAudioRequest, AssistantDirectorRequest, AssistantLibraryRequest, AssistantMusicRequest, AssistantRequirementsRequest, AssistantSfxRequest, AssistantVideoRequest, AssistantVoiceRequest } from './components/GlobalAssistant';
 import { uploadNativeToolOutput, type PreparedToolTask } from './services/assistantToolWorkspace';
 import { useNativeAssistantTool } from './services/useNativeAssistantTool';
 import { setAssistantWorkspaceNavigator } from './services/assistantWorkspaceClient';
-import { readWorkspaceTab, WORKSPACE_TAB_KEY } from './utils/workspaceNavigation';
+import { isVideoView, readWorkspaceTab, VIDEO_AUDIO_LAB_TAB, WORKSPACE_TAB_KEY, type VideoView } from './utils/workspaceNavigation';
 
 function WorkspaceLoading() {
   return (
@@ -92,7 +94,24 @@ function WorkspaceLoading() {
 }
 
 export default function App() {
-  const [currentTab, setCurrentTab] = useState<TabType>(() => readWorkspaceTab(sessionStorage));
+  const [currentTab, setCurrentTab] = useState<TabType>(() => readWorkspaceTab(sessionStorage, location.hash));
+  const lastVideoView = useRef<VideoView>(VIDEO_AUDIO_LAB_TAB);
+  const videoView = isVideoView(currentTab) ? currentTab : null;
+  useEffect(() => {
+    if (videoView) lastVideoView.current = videoView;
+    const url = new URL(location.href);
+    if (url.hash && !isVideoView(url.hash.slice(1))) return;
+    url.hash = videoView ?? '';
+    if (url.href !== location.href) window.history.replaceState(window.history.state, '', url);
+  }, [videoView]);
+  useEffect(() => {
+    const openVideoLink = () => {
+      const view = location.hash.slice(1);
+      if (isVideoView(view)) setCurrentTab(view);
+    };
+    window.addEventListener('hashchange', openVideoLink);
+    return () => window.removeEventListener('hashchange', openVideoLink);
+  }, []);
   useEffect(() => { try { sessionStorage.setItem(WORKSPACE_TAB_KEY, currentTab); } catch {} }, [currentTab]);
   useEffect(() => setAssistantWorkspaceNavigator(setCurrentTab), []);
   const [visitedTabs, setVisitedTabs] = useState<Set<TabType>>(() => new Set(['workbench', currentTab]));
@@ -1302,8 +1321,8 @@ export default function App() {
     <div id="app-root-container" className="flex h-dvh min-h-0 w-full overflow-hidden bg-slate-50 font-sans text-slate-800 antialiased">
       {/* Global Sidebar Component */}
       <Sidebar
-        currentTab={currentTab}
-        setCurrentTab={setCurrentTab}
+        currentTab={videoView ? 'video-soundtrack' : currentTab}
+        setCurrentTab={tab => setCurrentTab(tab === 'video-soundtrack' ? lastVideoView.current : tab)}
         isMobileOpen={isMobileNavOpen}
         onMobileClose={() => setIsMobileNavOpen(false)}
       />
@@ -1332,6 +1351,7 @@ export default function App() {
 
         {/* Right Side Workspace Frame */}
         <WorkspaceErrorBoundary>
+          {videoView && <VideoWorkspaceTabs view={videoView} onSelect={setCurrentTab} />}
           <main id="app-workspace-viewport" className="relative min-h-0 min-w-0 flex-1 overflow-auto bg-slate-50 [scrollbar-gutter:stable] custom-scrollbar">
             <Suspense fallback={<WorkspaceLoading />}>
             {visitedTabs.has('workbench') && (
@@ -1511,19 +1531,25 @@ export default function App() {
               </section>
             )}
 
-            {visitedTabs.has('video-soundtrack') && (
-              <section hidden={currentTab !== 'video-soundtrack'} className="min-h-full">
+            <section id="video-soundtrack-panel" hidden={currentTab !== 'video-soundtrack'} className="h-full"
+              role={videoView ? 'tabpanel' : undefined} aria-labelledby={videoView ? 'video-soundtrack-tab' : undefined}>
+              {visitedTabs.has('video-soundtrack') && (
                 <VideoSoundtrack
                   active={currentTab === 'video-soundtrack'}
                   assistantVideoRequest={assistantVideoRequest}
                   onAssistantTaskRunningChange={updateAssistantTaskRunning}
                 />
-              </section>
-            )}
+              )}
+            </section>
+            <section id="video-audio-lab-panel" hidden={currentTab !== VIDEO_AUDIO_LAB_TAB} className="h-full"
+              role="tabpanel" aria-labelledby={videoView ? 'video-audio-lab-tab' : undefined}>
+              {visitedTabs.has(VIDEO_AUDIO_LAB_TAB) && <VideoAudioStudio active={currentTab === VIDEO_AUDIO_LAB_TAB} />}
+            </section>
             </Suspense>
           </main>
         </WorkspaceErrorBoundary>
       </div>
+      <div className={currentTab === VIDEO_AUDIO_LAB_TAB ? 'hidden' : 'contents'}>
       <GlobalAssistant
         onNavigate={setCurrentTab}
         onAudioRequest={handleAssistantAudioRequest}
@@ -1536,6 +1562,7 @@ export default function App() {
         onLibraryRequest={handleAssistantLibraryRequest}
         externalTaskRunning={assistantRunningTaskIds.size > 0}
       />
+      </div>
     </div>
   );
 }

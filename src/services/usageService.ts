@@ -51,6 +51,7 @@ export type ProviderUsage = {
 };
 
 export type UsageSummary = {
+  videoRules?: string[][];
   range: { start: string; end: string; timeZone: string };
   collectedSince: string;
   detailedSince: string;
@@ -115,6 +116,8 @@ export type ElevenLabsQuotaSummary = {
 };
 
 export type PersonalPointBalance = {
+  videoRules?: string[][];
+  videoUsage?: { feature: string; points: number }[];
   user: {
     userId: string;
     displayName: string;

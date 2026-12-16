@@ -5,7 +5,7 @@
 
 import { AudioDesignResult } from './services/aiService';
 
-export type TabType = 'workbench' | 'audio-director' | 'music-studio' | 'sfx-studio' | 'dubbing-studio' | 'settings' | 'sfx-library' | 'sfx-requirements' | 'audio-tools' | 'video-soundtrack';
+export type TabType = 'workbench' | 'audio-director' | 'music-studio' | 'sfx-studio' | 'dubbing-studio' | 'settings' | 'sfx-library' | 'sfx-requirements' | 'audio-tools' | 'video-soundtrack' | 'video-audio-lab';
 
 export interface FileItem {
   id: string;
@@ -43,10 +43,12 @@ export interface HistoryItem {
 
 export interface TimelineClip {
   id: string;
+  productionLayerId?: string;
   trackId: string;
   name: string;
   prompt: string;
   text?: string; // For dubbing TTS
+  dubbingEmotion?: import('./services/videoDubbingEmotion').VideoDubbingEmotion;
   targetLanguage?: string; // Optional target language for dubbing regeneration
   voiceId?: string; // Voice used by generated audio, or the inherited voice before generation
   startTime: number; // in seconds
@@ -73,6 +75,8 @@ export interface TimelineClip {
   subtitleId?: string; // Stable source subtitle/caption cue identifier
   subtitleStartTime?: number; // Source subtitle cue start time in seconds
   subtitleEndTime?: number; // Source subtitle cue end time in seconds
+  subtitlePacing?: 'natural-v1'; // Uses the next cue or video end as the hard boundary
+  subtitlePacingClipped?: boolean; // The line exceeds that boundary even at the automatic speed limit
   subtitleCues?: Array<{ // Original cue timing retained when dense dialogue is grouped
     id: string;
     text: string;

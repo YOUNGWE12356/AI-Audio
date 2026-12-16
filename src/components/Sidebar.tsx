@@ -24,6 +24,9 @@ import {
 import { TabType } from '../types';
 import wpLogoUrl from '../assets/wp-logo.png';
 import { fetchPersonalPointBalance, type PersonalPointBalance } from '../services/usageService';
+import { VideoPointRules } from './VideoPointRules';
+
+const pointAmount = (points: number) => points.toLocaleString('zh-CN', { maximumFractionDigits: 3 });
 
 const SIDEBAR_MIN_WIDTH = 72;
 const SIDEBAR_COMPACT_WIDTH = 160;
@@ -72,9 +75,9 @@ export default function Sidebar({ currentTab, setCurrentTab, isMobileOpen, onMob
     };
   }, [refreshPointBalance]);
 
-  const mainFeatures = [
+  const mainFeatures: Array<{ id: TabType; label: string; icon: typeof Film }> = [
     { id: 'workbench' as const, label: '工作台', icon: LayoutDashboard },
-    { id: 'video-soundtrack' as const, label: '视频声音制作', icon: Film },
+    { id: 'video-soundtrack' as const, label: '视频生成音频', icon: Film },
     { id: 'audio-director' as const, label: 'AI 音频设计', icon: Sparkles },
     { id: 'music-studio' as const, label: 'AI 音乐', icon: Music },
     { id: 'sfx-studio' as const, label: 'AI 音效', icon: Waves },
@@ -179,8 +182,10 @@ export default function Sidebar({ currentTab, setCurrentTab, isMobileOpen, onMob
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                 }`}
               >
-                <Icon className={`w-4 h-4 transition-colors ${isActive ? 'text-emerald-600' : 'text-slate-400'}`} />
-                <span className={`shrink-0 whitespace-nowrap ${variant === 'desktop' && isDesktopCompact ? 'hidden' : ''}`}>{item.label}</span>
+                <Icon className={`w-4 h-4 shrink-0 transition-colors ${isActive ? 'text-emerald-600' : 'text-slate-400'}`} />
+                <span className={`shrink-0 whitespace-nowrap ${variant === 'desktop' && isDesktopCompact ? 'hidden' : ''}`}>
+                  {item.label}
+                </span>
               </button>
             );
           })}
@@ -191,8 +196,8 @@ export default function Sidebar({ currentTab, setCurrentTab, isMobileOpen, onMob
       <AuthProfile compact={variant === 'desktop' && isDesktopCompact} />
       {/* Personal balance is visible without exposing the password-protected admin settings. */}
       <div className="relative border-t border-slate-100 bg-slate-50">
-        {isBalanceOpen && !(variant === 'desktop' && isDesktopCompact) ? (
-          <div className="absolute bottom-full left-3 right-3 mb-2 rounded-lg border border-slate-200 bg-white p-3 shadow-xl" role="dialog" aria-label="个人积分详情">
+        {isBalanceOpen ? (
+          <div className="absolute bottom-full left-3 z-50 mb-2 max-h-[75dvh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-lg border border-slate-200 bg-white p-4 text-[11px] shadow-xl" role="dialog" aria-label="个人积分详情">
             <div className="flex items-center justify-between gap-3">
               <p className="text-xs font-bold text-slate-800">个人积分</p>
               <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[9px] font-bold text-emerald-700">
@@ -205,9 +210,10 @@ export default function Sidebar({ currentTab, setCurrentTab, isMobileOpen, onMob
               return (
                 <>
                   <div className="mt-3 flex items-end justify-between gap-3">
-                    <div><p className="text-[9px] text-slate-400">剩余</p><p className="font-mono text-lg font-bold text-slate-900">{Math.floor(quota.remainingCredits).toLocaleString('zh-CN')}</p></div>
-                    <p className="pb-1 text-[10px] text-slate-400">已用 {Math.ceil(quota.usedCredits).toLocaleString('zh-CN')} / {quota.limitCredits.toLocaleString('zh-CN')}</p>
+                    <div><p className="text-[9px] text-slate-400">剩余</p><p className="font-mono text-lg font-bold text-slate-900">{pointAmount(quota.remainingCredits)}</p></div>
+                    <p className="pb-1 text-[10px] text-slate-400">已用 {pointAmount(quota.usedCredits)} / {pointAmount(quota.limitCredits)}</p>
                   </div>
+                  {quota.pendingCredits > 0 && <p className="text-amber-700">制作中预留 {pointAmount(quota.pendingCredits)} 分，完成后按实际用量结算</p>}
                   <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100">
                     <div className={`h-full rounded-full ${percent >= 100 ? 'bg-rose-500' : percent >= 90 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${percent}%` }} />
                   </div>
@@ -220,6 +226,15 @@ export default function Sidebar({ currentTab, setCurrentTab, isMobileOpen, onMob
                     <span>临时加额 <b className="block font-mono text-[11px] text-slate-700">{quota.bonusCredits.toLocaleString('zh-CN')}</b></span>
                     <span>项目池分配 <b className="block font-mono text-[11px] text-slate-700">{quota.projectPoints.toLocaleString('zh-CN')}</b></span>
                   </div>
+                  {pointBalance.videoUsage && <details className="mt-3 border-t border-slate-100 pt-2 text-slate-600">
+                    <summary className="cursor-pointer font-semibold text-slate-700">本月视频生成音频 · {pointAmount(pointBalance.videoUsage.reduce((sum, row) => sum + row.points, 0))} 分</summary>
+                    {!pointBalance.videoUsage.length && <p className="mt-2">本月暂无分项记录</p>}
+                    {pointBalance.videoUsage.map(row => <div key={row.feature} className="mt-2 flex justify-between gap-2">
+                      <span>{row.feature.replace(/^视频生成音频 · /, '')}</span>
+                      <span className="shrink-0 font-mono">{pointAmount(row.points)} 分</span>
+                    </div>)}
+                  </details>}
+                  <VideoPointRules rules={pointBalance.videoRules} />
                   <p className="mt-3 border-t border-slate-100 pt-2 text-[9px] text-slate-400">{new Date(quota.periodEnd).toLocaleDateString('zh-CN')} 自动重置</p>
                 </>
               );
@@ -228,7 +243,7 @@ export default function Sidebar({ currentTab, setCurrentTab, isMobileOpen, onMob
         ) : null}
         <button
           type="button"
-          onClick={() => setIsBalanceOpen(value => !value)}
+          onClick={() => { if (!isBalanceOpen) refreshPointBalance(); setIsBalanceOpen(value => !value); }}
           className={`${variant === 'desktop' && isDesktopCompact ? 'justify-center p-3' : 'p-4'} flex w-full items-center gap-3 text-left hover:bg-slate-100`}
           title={variant === 'desktop' && isDesktopCompact ? '个人积分' : undefined}
           aria-expanded={isBalanceOpen}

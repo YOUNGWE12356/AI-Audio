@@ -9,6 +9,7 @@ import { VIDEO_ANALYSIS_RETENTION_MS, type VideoAnalysisInput, type VideoAnalysi
 
 type StoredJob = VideoAnalysisJob & { owner: string; fingerprint: string; input: VideoAnalysisInput; units: Record<string, AiContentResponse>; updatedAt: number };
 const safeFailure = (error: any) => error?.code === 'SUBTITLE_UNCERTAIN' ? '部分字幕识别不完整或不清晰，可重试配音分析；其他结果已保留。'
+  : error?.code === 'COMPANY_POINTS_EXCEEDED' ? '个人积分不足，已完成部分已保留。请追加积分后重试此项。'
   : error?.status === 504 || error?.name === 'TimeoutError' ? '模型响应超时，自动重试后仍未完成。可仅重试此项，已完成部分保留。'
   : error?.status === 404 ? '视频文件已失效，请重新上传文件。'
   : error?.status === 422 ? '视频或字幕暂时无法读取，请检查素材后重试。'

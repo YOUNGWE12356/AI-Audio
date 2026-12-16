@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { VideoPointRules } from './VideoPointRules';
 import { Ban, Bot, Check, ChevronDown, Coins, Cpu, Globe, Laptop, Minus, Pencil, Plus, RefreshCw, RotateCcw, ShieldCheck, Sparkles, TriangleAlert, Users, X } from 'lucide-react';
 import {
   ElevenLabsQuotaSummary,
@@ -249,6 +250,7 @@ function ProviderSummary({
       <div className="mt-4">
         <p className="text-[10px] text-slate-400">{isPointProvider ? '已消耗积分' : '总 Token'}</p>
         <p className="mt-1 font-mono text-2xl font-semibold text-slate-900">{primaryValue}</p>
+        {provider.key === 'gpt' && usage.pricingConfigured && <p className="text-[11px] text-slate-600">已消耗 {formatCredits(usage.companyPoints)} 积分</p>}
       </div>
       {provider.key === 'elevenLabs' && billingCycle ? (
         <div className="mt-3 rounded-lg border border-fuchsia-100 bg-fuchsia-50/60 px-3 py-2">
@@ -730,6 +732,7 @@ export default function UsageDashboard({
             ))}
           </div>
 
+          <div className="text-xs"><VideoPointRules rules={summary.videoRules} /></div>
           <div className="mt-4 inline-flex h-9 rounded-lg border border-slate-200 bg-white p-1" aria-label="统计维度">
             <button
               type="button"

@@ -50,7 +50,7 @@ export async function analyzeVideoTrack(options: {
         return response;
       } catch (error: any) {
         signal.throwIfAborted();
-        if (body.ownVideoFallback || (body.contents as any[]).some(part => part.designAudioWav) || attempt >= 1 || [400, 401, 403, 404, 413, 422].includes(error?.status)) throw error;
+        if (error?.code === 'COMPANY_POINTS_EXCEEDED' || body.ownVideoFallback || (body.contents as any[]).some(part => part.designAudioWav) || attempt >= 1 || [400, 401, 403, 404, 413, 422].includes(error?.status)) throw error;
         progress({ detail: '本批分析未完成，正在自动重试；已完成部分保留。' });
         await new Promise<void>((resolve, reject) => {
           const abort = () => { clearTimeout(timer); reject(signal.reason); };

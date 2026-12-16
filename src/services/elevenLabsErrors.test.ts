@@ -19,6 +19,16 @@ test('provider failures retain safe categories and HTTP status without copying p
   assert.equal((await soundEffectProviderError(new Response('<html>private</html>', { status: 502 }))).code, 'ELEVENLABS_UPSTREAM');
 });
 
+test('sound effect diagnostics keep known validation field names only', async () => {
+  const error = await soundEffectProviderError(new Response(JSON.stringify({ detail: [
+    { loc: ['body', 'duration_seconds'], msg: 'private provider message' },
+    { loc: ['body', 'private-field'], input: 'private prompt' },
+  ] }), { status: 422 }));
+  assert.equal(error.code, 'ELEVENLABS_INVALID_INPUT');
+  assert.deepEqual(error.validationFields, ['duration_seconds']);
+  assert.doesNotMatch(error.message, /private/);
+});
+
 test('diagnostics preserve only validated identifiers, and logs omit raw error messages', () => {
   const requestId = '12345678-1234-1234-1234-123456789012';
   const error = Object.assign(new Error('secret-key private prompt'), { code: 'ELEVENLABS_QUOTA', status: 503, upstreamStatus: 403, requestId });

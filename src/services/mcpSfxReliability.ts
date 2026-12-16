@@ -6,7 +6,7 @@ const unavailable = (message: string) => Object.assign(new Error(message), { sta
 
 /** Three admission retries total per sound, reusing the same request/billing IDs.
  * Never retry an ambiguous 429, a generation call, or a request already admitted. */
-export function createSfxRetryRequest(c: AgentToolContext): AgentToolContext['request'] {
+export function createSfxRetryRequest(c: Pick<AgentToolContext, 'signal' | 'request' | 'wait' | 'progress'>): AgentToolContext['request'] {
   let retries = 0;
   return async (endpoint, body, method, headers) => {
     for (;;) {

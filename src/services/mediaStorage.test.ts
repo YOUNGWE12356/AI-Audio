@@ -80,6 +80,36 @@ test('upload failure never commits a link or reports a successful local fallback
   assert.equal(fs.readFileSync(file, 'utf8'), 'keep-for-retry');
 });
 
+test('studio keeps worker paths private and restores the video and published layers after cache loss', async t => {
+  const { storage, count } = fixture(t);
+  const app = express();
+  app.use(express.json());
+  app.use(storage.middleware(() => 'alice', req => req.get('x-video-production-call') === 'fixture'));
+  const video = storage.local('alice', 'source.mp4');
+  const audio = storage.local('alice', 'score.wav');
+  fs.mkdirSync(path.dirname(video), { recursive: true });
+  fs.writeFileSync(video, 'source');
+  fs.writeFileSync(audio, 'score');
+  await storage.publish('alice', '/uploads/source.mp4');
+  app.get('/result', (_req, res) => res.json({ layers: [{ audioUrl: '/uploads/score.wav' }] }));
+  app.post('/render', (req, res) => res.json({ restored: req.body.layers[0].audioUrl === '/uploads/score.wav'
+    && fs.readFileSync(video, 'utf8') === 'source' && fs.readFileSync(audio, 'utf8') === 'score' }));
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+  const origin = `http://127.0.0.1:${(server.address() as any).port}`;
+  const result = async (key: string) => (await fetch(`${origin}/result`, { headers: { 'x-video-production-call': key } })).json();
+  assert.equal((await result('fixture')).layers[0].audioUrl, '/uploads/score.wav');
+  assert.equal(count(), 1);
+  const published = await result('wrong');
+  assert.equal(published.layers[0].audioUrl, `${domain}/ai-audio/score.wav`);
+  fs.unlinkSync(video);
+  fs.unlinkSync(audio);
+  const response = await fetch(`${origin}/render`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ videoName: 'source.mp4', layers: published.layers }) });
+  assert.deepEqual(await response.json(), { restored: true });
+  assert.equal(count(), 2);
+});
+
 test('HTTP upload returns CDN URLs and processing accepts the same URLs after cache loss', async t => {
   const { storage } = fixture(t);
   const app = express();

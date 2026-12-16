@@ -243,6 +243,7 @@ export function createSfxBatchRouter(options: {
   reserve: (req: express.Request, res: express.Response, points: number) => (() => void) | null;
   run: (req: express.Request, res: express.Response, work: () => Promise<void>) => void;
   search?: typeof searchOnlineSfxSources;
+  reviewsCapturedAudio?: (req: express.Request) => boolean;
   fetchPreview?: typeof downloadOnlineSfxPreview;
   generateQuery?: typeof generateAiContent;
 }) {
@@ -333,8 +334,10 @@ export function createSfxBatchRouter(options: {
       for (const [id, ticket] of tickets) if (!ticket.pending && Date.now() - ticket.at > 30 * 60_000) tickets.delete(id);
       if (tickets.size >= 600) throw Object.assign(fail('搜索结果较多，请稍后再试。', 429), { code: 'SFX_SEARCH_CAPACITY', retryAfterMs: 1000 });
       const batch = searchBatches.claim(owner, req.body?.searchBatchId, req.body?.searchBatchItemId);
-      if (!batch.hasBeenBilled || supportsDesignAudio()) {
-        release = options.reserve(req, res, (batch.hasBeenBilled ? 0 : 1) + (supportsDesignAudio() ? getGptTokenPricing('audio').minimumPointsPerRequest : 0)); if (!release) return;
+      const reviewAfterCapture = options.reviewsCapturedAudio?.(req) === true;
+      const listen = !reviewAfterCapture && supportsDesignAudio();
+      if (!batch.hasBeenBilled || listen) {
+        release = options.reserve(req, res, (batch.hasBeenBilled ? 0 : 1) + (listen ? getGptTokenPricing('audio').minimumPointsPerRequest : 0)); if (!release) return;
       }
       searches.add(owner); locked = true;
       const excluded = new Set<string>(Array.isArray(req.body?.excludeSourceUrls)
@@ -393,7 +396,7 @@ export function createSfxBatchRouter(options: {
       const ranking = new AbortController();
       if (res.destroyed) ranking.abort();
       res.once('close', () => ranking.abort());
-      const ordered = await rankPreviews(result.items, query, req.body.description, options.ffmpeg, options.fetchPreview || downloadOnlineSfxPreview, ranking.signal);
+      const ordered = reviewAfterCapture ? result.items : await rankPreviews(result.items, query, req.body.description, options.ffmpeg, options.fetchPreview || downloadOnlineSfxPreview, ranking.signal);
       const items = ordered.map(candidate => {
         const id = randomUUID();
         tickets.set(id, { ...candidate, owner, at: Date.now() });

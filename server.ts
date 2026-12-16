@@ -6,6 +6,19 @@ import fs from 'fs';
 import os from 'node:os';
 import { configureMediaStorage } from './src/services/mediaStorage';
 import { uploadCdnFile, isCdnUploadFailure, isCdnUrl } from './src/services/cdnStorage';
+import { buildVideoTrackPanFilter } from './src/utils/videoTrackPan';
+import { readProductionAudio, readProductionFrames, scanProductionMotion } from './src/services/productionMedia';
+import { VIDEO_USAGE_HEADER, isVideoFeature, studioFeature, timelineFeature, videoPointRules, videoSettlementFeature, videoUsageFeature } from './src/services/videoPointBilling';
+import { createVideoProductionPlan, studioObservationCache, studioPlanCache } from './src/services/videoProductionPlanner';
+import { planProductionConversation, type ConversationClip, type ConversationTurn } from './src/services/videoProductionConversation';
+import { isStudioCategory } from './src/services/studioCategories';
+import { applyVideoDubbingEmotion } from './src/services/videoDubbingEmotion';
+import { PRODUCTION_CONVERSATION_ENDPOINT, VIDEO_PRODUCTION_PLAN_ENDPOINT, VIDEO_PRODUCTION_WORKFLOW_ENDPOINT } from './src/services/videoProductionPlan';
+import { createVideoProductionRouter } from './src/services/videoProductionServer';
+import { studioWorkspaceRoutes, studioWorkspaceStore } from './src/services/studioWorkspaceServer';
+import { renderProductionDelivery, studioEffectFilter } from './src/services/videoProductionDelivery';
+import { nameStudioEffects, sendStudioAudition, sendStudioExport, validExport } from './src/services/studioExportServer';
+import { normalizeVideoTrackFader } from './src/utils/videoTrackFader';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isIP } from 'node:net';
@@ -142,6 +155,12 @@ async function startServer() {
 
   const dataDir = path.join(process.cwd(), 'data');
   const privateUploadsRoot = path.join(dataDir, 'private-uploads');
+  const studioStore = studioWorkspaceStore(dataDir);
+  const expireWorkspaces = () => {
+    try { studioStore.sweep(); } catch (error) { logSafeError('studio.workspace.cleanup', error); }
+  };
+  expireWorkspaces();
+  setInterval(expireWorkspaces, 60_000).unref();
   const mediaStorage = configureMediaStorage(dataDir);
   const mcpAccess = createMcpAccess(path.join(dataDir, 'mcp'));
   const security = createServerSecurity({ privateRoot: privateUploadsRoot, uploadRoot: mediaStorage?.cacheRoot, machineIdentity: mcpAccess.authenticate });
@@ -206,7 +225,10 @@ async function startServer() {
 
   // Use JSON middleware with large payload support for categories/sounds state and inline media references.
   app.use(express.json({ limit: '120mb' }));
-  if (mediaStorage) app.use(mediaStorage.middleware(currentUserId));
+  const studioUsageToken = randomUUID();
+  const isStudioCall = (req: express.Request) => req.get(VIDEO_USAGE_HEADER) === studioUsageToken;
+  // The worker reads intermediate files locally. Publish the resulting assets via the outer job response.
+  if (mediaStorage) app.use(mediaStorage.middleware(currentUserId, isStudioCall));
 
   type UsageActor = {
     userId: string;
@@ -228,8 +250,11 @@ async function startServer() {
     if (!user?.id) throw Object.assign(new Error('Authentication required'), { status: 401 });
     return { userId: user.id, displayName: user.displayName, department: '', identitySource: user.identitySource, ipAddress };
   };
+  const studioEnabled = true;
   const resolveUsageFeature = (req: express.Request) => {
     const endpoint = req.path;
+    const videoFeature = videoUsageFeature(endpoint, req.body, studioEnabled, isStudioCall(req));
+    if (videoFeature) return videoFeature;
     const batchFeature = resolveBatchSfxUsageFeature(endpoint, req.body);
     if (batchFeature) return batchFeature;
     if (endpoint.includes('/sfx/online')) return 'AI 音效 · 联网搜索';
@@ -256,13 +281,6 @@ async function startServer() {
     if (endpoint.includes('/sound-effect')) return 'AI 音效';
     if (endpoint.includes('/elevenlabs/music')) return 'AI 音乐';
     if (endpoint.includes('/elevenlabs/voice')) return 'AI 配音';
-    if (endpoint.includes('/video/analyze')) return '视频声音制作 · AI 分析';
-    if (endpoint.includes('/video/generate-clip')) {
-      const trackType = String(req.body?.trackType || req.body?.trackId || '');
-      if (trackType === 'dubbing') return '视频声音制作 · 配音';
-      if (trackType === 'bgm') return '视频声音制作 · 音乐';
-      return '视频声音制作 · 音效';
-    }
     return '其他 AI 功能';
   };
 
@@ -464,7 +482,7 @@ async function startServer() {
     const storedEvent: StoredAiUsageEvent = {
       ...event,
       timestamp: new Date().toISOString(),
-      feature: context?.feature || '其他 AI 功能',
+      feature: videoSettlementFeature(context?.feature || '其他 AI 功能', event.provider),
       endpoint: context?.endpoint || '',
       userId: context?.userId || 'unknown',
       displayName: context?.displayName || '历史未识别用户',
@@ -500,7 +518,7 @@ async function startServer() {
                   ? event.billingUnit as AiUsageEvent['billingUnit']
                   : undefined,
                 timestamp: String(event.timestamp || ''),
-                feature: resolveBatchSfxUsageFeature(String(event.endpoint || '')) || String(event.feature || '升级前未分类'),
+                feature: isVideoFeature(event.feature) ? event.feature : resolveBatchSfxUsageFeature(String(event.endpoint || '')) || String(event.feature || '升级前未分类'),
                 endpoint: String(event.endpoint || ''),
                 userId: String(event.userId || 'unknown'),
                 displayName: String(event.displayName || '历史未识别用户'),
@@ -763,11 +781,14 @@ async function startServer() {
     return profile;
   };
 
-  const getElevenLabsQuotaUsage = (userId: string, startTime: number, endTime: number) => (
+  const getElevenLabsQuotaUsage = (userId: string, startTime: number, endTime: number, video?: Map<string, number>) => (
     readAiUsageEvents().reduce((total, event) => {
       if (event.userId !== userId) return total;
       const timestamp = Date.parse(event.timestamp);
-      return timestamp >= startTime && timestamp < endTime ? total + getEventCompanyPoints(event) : total;
+      if (!(timestamp >= startTime && timestamp < endTime)) return total;
+      const points = getEventCompanyPoints(event);
+      if (video && points > 0 && isVideoFeature(event.feature)) video.set(event.feature, (video.get(event.feature) ?? 0) + points);
+      return total + points;
     }, 0)
   );
 
@@ -935,6 +956,8 @@ async function startServer() {
       // Design jobs reserve once for their entire lifetime, including reconnects.
       if (req.originalUrl.split('?')[0].match(/^\/api\/ai\/audio-design\/jobs(?:\/|$)/)) return next();
       if (req.originalUrl.split('?')[0].match(/^\/api\/video\/analyze\/jobs(?:\/|$)/)) return next();
+      if (req.originalUrl.split('?')[0] === VIDEO_PRODUCTION_PLAN_ENDPOINT
+        || (req.originalUrl.split('?')[0] === '/api/ai/optimize-metadata' && req.body?.purpose === 'studio-export')) return next();
       const hasSound = /\/audio-analysis\/(?:semantic|review)|\/match-similar-voices|\/video\/analyze/.test(req.originalUrl);
       return requireElevenLabsQuota(() => analysisReservation(req.body, hasSound))(req, res, next);
     },
@@ -1028,7 +1051,9 @@ async function startServer() {
         return;
       }
 
+      const retained = path.dirname(directoryPath) === cleanupRoot ? studioStore?.retained(directoryPath) : undefined;
       await Promise.all(entries.map(async (entry) => {
+        if (retained?.has(entry.name)) return;
         const entryPath = path.resolve(directoryPath, entry.name);
         if (!isPathInside(cleanupRoot, entryPath)) return;
         if (entry.isDirectory()) {
@@ -2001,6 +2026,7 @@ async function startServer() {
   }));
 
   app.use('/api/ai/sfx-batch', createSfxBatchRouter({
+    reviewsCapturedAudio: isStudioCall,
     uploadsDir: getUploadsDir, jobsDir: path.join(dataDir, 'sfx-batch-jobs'), ffmpeg: FFMPEG_BINARY,
     owner: (req, res) => resolveUsageActor(req, res).userId,
     reserve: (req, res, points) => {
@@ -2126,10 +2152,15 @@ async function startServer() {
   app.get('/api/usage/quota', (req, res) => {
     const actor = resolveUsageActor(req, res);
     ensureCompanyPointProfile(actor);
+    const period = getElevenLabsQuotaPeriod();
+    const video = new Map<string, number>();
+    const used = getElevenLabsQuotaUsage(actor.userId, period.startTime, period.endTime, video);
     res.setHeader('Cache-Control', 'no-store');
     return res.json({
       user: actor,
-      quota: buildElevenLabsQuotaStatus(actor.userId),
+      quota: buildElevenLabsQuotaStatus(actor.userId, period, used),
+      videoUsage: Array.from(video, ([feature, points]) => ({ feature, points })).sort((a, b) => b.points - a.points),
+      videoRules: videoPointRules(COMPANY_POINTS, studioEnabled),
     });
   });
 
@@ -2397,6 +2428,7 @@ async function startServer() {
       detailedSince: usageMetadata.detailedSince,
       identitySince: usageMetadata.identitySince,
       scope: 'this-tool-only',
+      videoRules: videoPointRules(COMPANY_POINTS, studioEnabled),
       users,
       providers: {
         elevenLabs: summarizeLocalProvider(
@@ -3897,6 +3929,7 @@ async function startServer() {
     clip: any,
     outputLabel: string,
     sampleRate = 44100,
+    sourceFilter = '',
   ) => {
     const isDubbingClip = clip?.trackType === 'dubbing'
       || clip?.trackId === 'dubbing'
@@ -3960,7 +3993,8 @@ async function startServer() {
       }
     })();
 
-    return `[${inputIndex}:a]aformat=sample_rates=${sampleRate}:channel_layouts=stereo${sourceTrimSegment}${speedSegment}${dubbingWindow}${enhancementSegment}${fadeInSegment}${fadeOutSegment},volume=${normalizeUnitVolume(clip?.volume)},adelay=${delayMs}|${delayMs}[${outputLabel}]`;
+    const trackPanFilter = buildVideoTrackPanFilter(clip?.trackPan);
+    return `[${inputIndex}:a]aformat=sample_rates=${sampleRate}:channel_layouts=stereo${sourceTrimSegment}${speedSegment}${dubbingWindow}${enhancementSegment}${sourceFilter}${fadeInSegment}${fadeOutSegment},volume=${normalizeUnitVolume(clip?.volume)}${trackPanFilter},adelay=${delayMs}|${delayMs}[${outputLabel}]`;
   };
 
   const resolveValidatedUploadedVideo = async (fileName: unknown, maxBytes = MAX_UPLOAD_BYTES) => {
@@ -3989,6 +4023,7 @@ async function startServer() {
 
     return {
       videoPath,
+      modifiedMs: videoStat.mtimeMs,
       displayName: fileName,
       mimeType: VIDEO_MIME_BY_EXTENSION[safeName.extension],
     };
@@ -4873,6 +4908,11 @@ async function startServer() {
       return res.status(400).json({ code: 'SFX_NAMING_INVALID_INPUT' });
     }
     try {
+      if (req.body?.purpose === 'studio-export') {
+        if (items.length > 12 || items.some(item => item.id.length > 256 || item.originalName.length > 256
+          || typeof item.path !== 'string' || item.path.length > 800)) return res.status(400).json({ code: 'SFX_NAMING_INVALID_INPUT' });
+        return res.json({ items: await nameStudioEffects(items, request => generateVideoContent(request)) });
+      }
       return res.json({ items: await optimizeImportMetadata(items) });
     } catch (error) {
       const failure = error as { status?: number; code?: string };
@@ -7139,10 +7179,189 @@ async function startServer() {
 
   // 7. Video AI Multi-modal Analysis
   const videoModelLimit = createModelLimiter(2);
+  // Only actual model calls reserve points. Cached observations and reattached
+  // jobs do not need a new reservation, even after the balance runs out.
+  const generateVideoContent = async (request: Parameters<typeof generateAiContent>[0], feature?: string) => {
+    const context = usageRequestContext.getStore();
+    if (!context) throw Object.assign(new Error('Authentication required'), { status: 401 });
+    const minimum = getGptTokenPricing(request.audioWav || request.ownVideoFallback || (Array.isArray(request.contents) && request.contents.some(part => part?.designAudioWav)) ? 'audio' : 'text').minimumPointsPerRequest;
+    const { release } = reserveElevenLabsQuota(context, minimum);
+    if (!release) throw Object.assign(new Error('个人积分不足，请联系管理员追加额度。'), { status: 429, code: 'COMPANY_POINTS_EXCEEDED' });
+    try {
+      return await usageRequestContext.run(feature ? { ...context, feature } : context, () => generateAiContent(request));
+    } finally { release(); }
+  };
+  {
+    const generateProduction = (request: Parameters<typeof generateAiContent>[0], step?: string) => {
+      const label = step || (request.audioWav ? '画面与原声分析' : undefined);
+      return videoModelLimit(() => generateVideoContent(request, label ? studioFeature(label) : undefined), request.signal);
+    };
+    const productionMedia = (fileName: unknown, duration: number, signal: AbortSignal) => {
+      let video: ReturnType<typeof resolveValidatedUploadedVideo> | undefined;
+      const resolveVideo = () => video ??= resolveValidatedUploadedVideo(fileName);
+      return {
+        frames: async (count: number, range?: { start: number; end: number }) => {
+          const { videoPath } = await resolveVideo();
+          try {
+            const frames = await readProductionFrames(FFMPEG_BINARY, videoPath, signal, count, range ?? { start: 0, end: duration });
+            if (frames.length) return frames;
+          } catch { signal.throwIfAborted(); }
+          return extractServerVideoKeyframes(fileName, duration, { frameCount: count, maxDimension: 960, range });
+        },
+        motion: async () => scanProductionMotion(FFMPEG_BINARY, (await resolveVideo()).videoPath, duration, signal),
+        originalAudio: supportsDesignAudio()
+          ? async () => readProductionAudio(FFMPEG_BINARY, (await resolveVideo()).videoPath, signal, 0, duration) : undefined,
+      };
+    };
+    const workspace = studioWorkspaceRoutes(studioStore, getUploadsDir);
+    app.use(VIDEO_PRODUCTION_WORKFLOW_ENDPOINT, workspace.router);
+    app.use(VIDEO_PRODUCTION_WORKFLOW_ENDPOINT, createVideoProductionRouter({
+      port: PORT, origin: security.origin, ffmpeg: FFMPEG_BINARY,
+      audioReviewEnabled: supportsDesignAudio(),
+      owner: () => currentUserId(), directory: getUploadsDir,
+      resolveMedia: resolveUploadedMediaUrlPath, resolveVideo: resolveValidatedUploadedVideo, usageToken: studioUsageToken,
+      generate: request => generateProduction(request, request.audioWav ? '音效听音筛选' : '配乐提示词'),
+    }));
+    // Short-lived, owner-scoped OCR results survive planning retries, never a missing/replaced upload.
+    const subtitleCache = new Map<string, { expires: number; cues: { text: string; start: number; end: number }[] }>();
+    const reuseObservations = studioObservationCache();
+    const reusePlans = studioPlanCache();
+    app.post(PRODUCTION_CONVERSATION_ENDPOINT, asyncRoute(async (req, res) => {
+      const { fileName, videoDuration, instruction, time, clips, tracks = [], history, priorDirection, category, pendingInstructions = [] } = req.body ?? {};
+      if (typeof videoDuration !== 'number' || !Number.isFinite(videoDuration) || videoDuration <= 0 || videoDuration > 3600
+        || typeof instruction !== 'string' || instruction.length > 1600
+        || (!instruction.trim() && (!isStudioCategory(category) || priorDirection || pendingInstructions?.length || !Array.isArray(clips) || clips.some(c => c?.type !== 'original')))
+        || !Array.isArray(clips) || clips.length > 150 || !Array.isArray(tracks) || tracks.length > 150
+        || !Array.isArray(history) || history.length > 10 || (category !== undefined && !isStudioCategory(category))) {
+        return res.status(400).json({ error: '对话请求参数无效。' });
+      }
+      const boundedText = (value: unknown, length: number) => typeof value === 'string' ? value.slice(0, length) : '';
+      const knownClips: ConversationClip[] = clips.flatMap(clip => {
+        if (!clip || typeof clip.id !== 'string' || !clip.id || clip.id.length > 150
+          || !['bgm', 'sfx', 'dubbing', 'original'].includes(clip.type)
+          || !Number.isFinite(clip.start) || !Number.isFinite(clip.duration)) return [];
+        return [{ id: clip.id, name: boundedText(clip.name, 160), trackId: boundedText(clip.trackId, 150), type: clip.type, start: clip.start, duration: clip.duration,
+          volume: parseNumber(clip.volume, .8, 0, 1), muted: clip.muted === true, selected: clip.selected === true,
+          speed: parseNumber(clip.speed, 1, .01, 16), fadeIn: parseNumber(clip.fadeIn, 0, 0, 5), fadeOut: parseNumber(clip.fadeOut, 0, 0, 5),
+          text: boundedText(clip.text, 400), description: boundedText(clip.description, 350) }];
+      });
+      const knownTracks = tracks.flatMap(track => {
+        if (!track || typeof track.id !== 'string' || !track.id || track.id.length > 150
+          || !['bgm', 'sfx', 'dubbing', 'original'].includes(track.type)) return [];
+        return [{ id: track.id, name: boundedText(track.name, 160), type: track.type,
+          volume: normalizeVideoTrackFader(track.volume), pan: parseNumber(track.pan, 0, -1, 1),
+          muted: track.muted === true, solo: track.solo === true, selected: track.selected === true }];
+      });
+      const knownHistory: ConversationTurn[] = history.flatMap(entry => entry && ['user', 'assistant'].includes(entry.role)
+        ? [{ role: entry.role, text: boundedText(entry.text, 1200) }] : []);
+      const analysisId = category && typeof req.body.analysisId === 'string' && /^[a-f0-9-]{36}$/.test(req.body.analysisId) ? req.body.analysisId : undefined;
+      const controller = new AbortController();
+      const abort = () => { if (!analysisId && !res.writableEnded) controller.abort(); };
+      res.on('close', abort);
+      try {
+        let video;
+        try { video = await resolveValidatedUploadedVideo(fileName); }
+        catch (error) {
+          if ((error as { status?: number }).status === 404) {
+            return res.status(404).json({ code: 'VIDEO_CONVERSATION_VIDEO_MISSING' });
+          }
+          throw error;
+        }
+        const mediaKey = JSON.stringify([currentUserId(), video.videoPath, video.modifiedMs, videoDuration]);
+        const analyzeFrames = category ? reuseObservations(mediaKey, generateProduction) : generateProduction;
+        const result = await workspace.analyze(analysisId, () => planProductionConversation({ duration: videoDuration, instruction: instruction.trim(),
+          time: parseNumber(time, 0, 0, videoDuration), clips: knownClips, tracks: knownTracks, history: knownHistory, signal: controller.signal,
+          priorDirection: boundedText(priorDirection, 2400),
+          pendingInstructions: category && Array.isArray(pendingInstructions) ? pendingInstructions.slice(-8).map(text => boundedText(text, 1600)).filter(Boolean) : [],
+          category, reusePlan: category ? reusePlans(mediaKey) : undefined, ...productionMedia(fileName, videoDuration, controller.signal),
+          readClip: supportsDesignAudio() ? async clip => {
+            const source = clips.find((entry: { id?: string } | null) => entry?.id === clip.id);
+            const { filePath } = resolveUploadedMediaUrlPath(source?.audioUrl);
+            return readProductionAudio(FFMPEG_BINARY, filePath, controller.signal,
+              parseNumber(source?.sourceOffset, 0, 0, 86400), clip.duration * (clip.speed ?? 1));
+          } : undefined,
+          readSubtitles: async () => {
+            try {
+              const key = mediaKey;
+              const cached = subtitleCache.get(key);
+              if (cached && cached.expires > Date.now()) return cached.cues;
+              const frames = await extractServerVideoKeyframes(fileName, videoDuration, { subtitles: true });
+              const cues = await analyzeVideoSubtitles(frames, videoDuration,
+                request => generateProduction({ ...request, signal: controller.signal }, '字幕识别'),
+                { signal: controller.signal });
+              const lines = cues.map(cue => ({ text: cue.text, start: cue.subtitleStartTime, end: cue.subtitleEndTime }));
+              if (!controller.signal.aborted) {
+                if (subtitleCache.size >= 16) subtitleCache.delete(subtitleCache.keys().next().value!);
+                subtitleCache.set(key, { expires: Date.now() + 30 * 60_000, cues: lines });
+              }
+              return lines;
+            } catch (error) {
+              if (!controller.signal.aborted && (error as { status?: number }).status === 504) {
+                throw Object.assign(new Error('字幕识别超时。'), { status: 504, code: 'VIDEO_CONVERSATION_SUBTITLE_TIMEOUT' });
+              }
+              const { status, code } = error as { status?: number; code?: string };
+              if (controller.signal.aborted || [401, 402, 403, 429, 502, 503, 504].includes(Number(status))
+                || code === 'COMPANY_POINTS_EXCEEDED' || code === 'STORAGE_LIMIT_EXCEEDED') throw error;
+              throw Object.assign(new Error('无法确认视频字幕。'), { status: 422, code: 'VIDEO_CONVERSATION_SUBTITLE_UNREADABLE' });
+            }
+          },
+          generate: request => analyzeFrames({ ...request, signal: request.signal ?? controller.signal }),
+        }));
+        if (!controller.signal.aborted) res.json(result);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        const status = Number((error as { status?: number }).status);
+        const errorCode = (error as { code?: string }).code;
+        const code = (typeof errorCode === 'string' && errorCode.startsWith('VIDEO_PLAN_')) || errorCode === 'VIDEO_CONVERSATION_SCHEMA'
+          || errorCode === 'VIDEO_CONVERSATION_LAYER_LIMIT' || errorCode === 'VIDEO_CONVERSATION_SUBTITLE_TIMEOUT'
+          || errorCode === 'VIDEO_CONVERSATION_SUBTITLE_UNREADABLE' || errorCode === 'VIDEO_CONVERSATION_SUBTITLE_CUE' ? errorCode
+          : status === 504 ? 'VIDEO_CONVERSATION_TIMEOUT'
+          : status === 422 || error instanceof SyntaxError ? 'VIDEO_CONVERSATION_INVALID_RESULT'
+          : status === 404 || status === 502 || status === 503 ? 'VIDEO_CONVERSATION_UNAVAILABLE' : undefined;
+        if (!code) throw error;
+        logSafeError('video.conversation.failed', { status, code: (error as { code?: string }).code ?? code });
+        return res.status(error instanceof SyntaxError ? 422 : status).json({ code });
+      } finally { res.off('close', abort); }
+    }));
+    app.post(VIDEO_PRODUCTION_PLAN_ENDPOINT, asyncRoute(async (req, res) => {
+      const { fileName, videoDuration, scope, requirements, preset } = req.body ?? {};
+      if (typeof videoDuration !== 'number' || !Number.isFinite(videoDuration) || videoDuration < 1 || videoDuration > 3600
+        || !scope || !['music', 'soundEffects', 'voiceOver', 'originalAudio'].every(key => typeof scope[key] === 'boolean')
+        || !(scope.music || scope.soundEffects || scope.voiceOver) || typeof requirements !== 'string' || requirements.length > 3000
+        || (preset !== undefined && preset !== 'gift')) {
+        return res.status(400).json({ error: '制作计划参数无效。' });
+      }
+      const controller = new AbortController();
+      const abort = () => { if (!res.writableEnded) controller.abort(); };
+      res.on('close', abort);
+      try {
+        const plan = await createVideoProductionPlan({
+          duration: videoDuration,
+          scope: { music: scope.music, soundEffects: scope.soundEffects, voiceOver: scope.voiceOver, originalAudio: scope.originalAudio },
+          requirements,
+          preset,
+          signal: controller.signal,
+          ...productionMedia(fileName, videoDuration, controller.signal),
+          generate: request => generateProduction({ ...request, signal: request.signal ?? controller.signal }),
+        });
+        if (!controller.signal.aborted) res.json({ plan });
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          const failure = error as { code?: string; status?: number };
+          if (!failure.code?.startsWith('VIDEO_PLAN_')) throw error;
+          logSafeError('video.production-plan.failed', error);
+          res.status(failure.status ?? 502).json({ code: failure.code });
+        }
+      } finally {
+        res.off('close', abort);
+      }
+    }));
+  }
   const runVideoTrack: Parameters<typeof createVideoAnalysisJobs>[0]['execute'] = async (input, track, signal, units, save, progress) => {
     const entry = registerVideo(input.fileName, input.fileName, input.videoDuration, { borrowed: true });
     try {
       return await analyzeVideoTrack({ input, track, signal, units, save, progress, limit: videoModelLimit,
+        generate: request => generateVideoContent(request, timelineFeature(({ dubbing: '字幕识别', bgm: '配乐分析', sfx: '音效分析' })[track])),
         original: videoPart(entry),
         audio: async (start, end) => soundtrackParts(await extractSoundtrack(FFMPEG_BINARY, (await resolveValidatedUploadedVideo(input.fileName)).videoPath, start, end, signal)),
         frames: options => extractServerVideoKeyframes(input.fileName, input.videoDuration, options),
@@ -7163,9 +7382,11 @@ async function startServer() {
         requirements: String(body.requirements || '').slice(0, 30000), sourceVersion: `${stat.size}:${stat.mtimeMs}` };
     },
     reserve: (req, res) => {
-      const reservation = reserveElevenLabsQuota(resolveUsageActor(req, res), analysisReservation(req.body, true));
-      if (!reservation.release) res.status(429).json({ code: 'COMPANY_POINTS_EXCEEDED', error: '个人积分不足，请联系管理员追加额度。' });
-      return reservation.release;
+      if (buildElevenLabsQuotaStatus(resolveUsageActor(req, res).userId).blocked) {
+        res.status(429).json({ code: 'COMPANY_POINTS_EXCEEDED', error: '个人积分不足，请联系管理员追加额度。' });
+        return null;
+      }
+      return () => undefined; // Only uncached calls reserve points inside the model limiter.
     },
     run: (_req, res, work) => { void usageRequestContext.run(res.locals.aiUsageContext, work); },
     execute: runVideoTrack,
@@ -7710,7 +7931,7 @@ BGM 最多 1 段。SFX 最多 ${sfxClipLimit} 段；优先保证可见声音事�
       }
 
       const requestedPoints = resolvedType === 'dubbing'
-        ? estimateTtsCompanyPoints(String(text || ''))
+        ? estimateTtsCompanyPoints(applyVideoDubbingEmotion(String(text || '').trim(), req.body?.dubbingEmotion))
         : resolvedType === 'bgm'
           ? estimateTimedCompanyPoints(parseNumber(duration, 30, 3, 600), COMPANY_POINTS.musicPerSecond)
           : estimateTimedCompanyPoints(parseNumber(duration, 5, 0.5, 30), COMPANY_POINTS.soundEffectPerSecond);
@@ -7745,6 +7966,13 @@ BGM 最多 1 段。SFX 最多 ${sfxClipLimit} 段；优先保证可见声音事�
             throw Object.assign(new Error('目标语言选择为英文，但翻译结果不是英文，已停止生成。'), { status: 502 });
           }
         }
+        const speechText = applyVideoDubbingEmotion(generationText, req.body?.dubbingEmotion);
+        if (shouldTranslateDubbingText) {
+          // Translation can change the text length and has already settled its own GPT charge.
+          quotaRelease();
+          quotaRelease = reserveQuota(estimateTtsCompanyPoints(speechText));
+          if (!quotaRelease) return;
+        }
         const buffer = await runVoiceGenerationQueued(targetVoice, async () => {
           if (String(req.body?.voiceSource || '').trim() === 'voice_library') {
             await ensureSharedVoiceAvailable(
@@ -7755,13 +7983,14 @@ BGM 最多 1 段。SFX 最多 ${sfxClipLimit} 段；优先保证可见声音事�
           }
           logEvent('server.ts:7463', 'info');
           const voiceBlob = await generateVoice(
-            generationText,
+            speechText,
             targetVoice,
             isProQuality ? 0.45 : 0.5,
             isProQuality ? 0.82 : 0.75,
             isProQuality ? 0.14 : 0.05,
             {
               qualityMode,
+              fallbackText: generationText,
               voiceSource: String(req.body?.voiceSource || '').trim() === 'voice_library' ? 'voice_library' : undefined,
               publicOwnerId: String(req.body?.publicOwnerId || '').trim(),
               voiceName: String(req.body?.voiceName || '').trim(),
@@ -7784,7 +8013,8 @@ BGM 最多 1 段。SFX 最多 ${sfxClipLimit} 段；优先保证可见声音事�
           targetDuration,
           true,
           undefined,
-          { qualityMode, onModelUsed: model => { usedMusicModel = model; } },
+          { qualityMode, preserveArrangement: req.body?.preserveArrangement === true,
+            onModelUsed: model => { usedMusicModel = model; } },
         );
         fs.writeFileSync(filePath, Buffer.from(await musicBlob.arrayBuffer()));
         
@@ -7887,16 +8117,17 @@ BGM 最多 1 段。SFX 最多 ${sfxClipLimit} 段；优先保证可见声音事�
         }
 
         const hasElevenLabsKey = getElevenLabsApiKeys().length > 0;
-        const quotaReservation = hasElevenLabsKey
+        const isolationAudio = hasElevenLabsKey ? new Blob([fs.readFileSync(original.filePath)], { type: 'audio/wav' }) : undefined;
+        const quotaReservation = isolationAudio
           ? reserveElevenLabsQuota(
               resolveUsageActor(req, res),
-              estimateTimedCredits(duration, ELEVENLABS_AUDIO_PROCESSING_CREDITS_PER_MINUTE),
+              estimateTimedCompanyPoints(await measureAudioDurationSeconds(isolationAudio), COMPANY_POINTS.audioProcessingPerSecond),
             )
           : null;
-        if (hasElevenLabsKey && quotaReservation?.release) {
+        if (isolationAudio && quotaReservation?.release) {
           let isolatedTempPath = '';
           try {
-            const isolatedBlob = await isolateAudio(new Blob([fs.readFileSync(original.filePath)], { type: 'audio/wav' }));
+            const isolatedBlob = await isolateAudio(isolationAudio);
             const isolatedExt = getSafeUploadExtension('isolated_audio', isolatedBlob.type, '.mp3');
             isolatedTempPath = path.join(getUploadsDir(), `${baseName}_isolated_raw${isolatedExt}`);
             await fs.promises.writeFile(isolatedTempPath, Buffer.from(await isolatedBlob.arrayBuffer()));
@@ -8296,13 +8527,16 @@ BGM 最多 1 段。SFX 最多 ${sfxClipLimit} 段；优先保证可见声音事�
       bitDepth: number;
       channelMode: AudioExportChannelMode;
       timelineDuration?: number;
+      loopExport?: boolean;
+      studioMix?: boolean;
+      signal?: AbortSignal;
     },
   ) => new Promise<void>((resolve, reject) => {
     const inputArgs: string[] = [];
     targetClips.forEach((clip: any) => {
       const clipFileName = path.basename(String(clip.audioUrl || ''));
       const clipPath = path.join(getUploadsDir(), clipFileName);
-      if (clip?.trackType === 'bgm' || clip?.trackId === 'bgm') {
+      if (clip?.trackType === 'bgm' || clip?.trackId === 'bgm' || (clip?.loop === true && options.studioMix)) {
         inputArgs.push('-stream_loop', '-1');
       }
       inputArgs.push('-i', clipPath);
@@ -8310,7 +8544,7 @@ BGM 最多 1 段。SFX 最多 ${sfxClipLimit} 段；优先保证可见声音事�
 
     const filterParts: string[] = [];
     targetClips.forEach((clip: any, idx: number) => {
-      filterParts.push(buildTimelineAudioFilter(idx, clip, `aud${idx}`, options.sampleRate));
+      filterParts.push(buildTimelineAudioFilter(idx, clip, `aud${idx}`, options.sampleRate, options.studioMix ? studioEffectFilter(clip) : ''));
     });
 
     const mixInputs = targetClips.map((_, idx) => `[aud${idx}]`).join('');
@@ -8327,8 +8561,10 @@ BGM 最多 1 段。SFX 最多 ${sfxClipLimit} 段；优先保证可见声音事�
       0.01,
       3_600,
     );
+    // A look-ahead limiter inserts a silent leading edge. Keep loop exports sample-contiguous.
+    const headroom = options.loopExport ? `volume=${.45 / targetClips.length}` : 'alimiter=limit=0.95';
     filterParts.push(
-      `${mixInputs}amix=inputs=${targetClips.length}:duration=longest:normalize=0:dropout_transition=0,alimiter=limit=0.95,apad,atrim=duration=${Number(timelineDuration.toFixed(3))}[aout]`,
+      `${mixInputs}amix=inputs=${targetClips.length}:duration=longest:normalize=0:dropout_transition=0,${headroom},apad,atrim=duration=${Number(timelineDuration.toFixed(3))}[aout]`,
     );
 
     const ffmpegArgs = [
@@ -8346,7 +8582,7 @@ BGM 最多 1 段。SFX 最多 ${sfxClipLimit} 段；优先保证可见声音事�
       outputFilePath,
     ];
 
-    execFile(FFMPEG_BINARY, ffmpegArgs, (err, stdout, stderr) => {
+    execFile(FFMPEG_BINARY, ffmpegArgs, { signal: options.signal, windowsHide: true }, (err, stdout, stderr) => {
       if (err) {
         logEvent('server.ts:8058', 'error', err);
         reject(err);
@@ -8355,6 +8591,63 @@ BGM 最多 1 段。SFX 最多 ${sfxClipLimit} 段；优先保证可见声音事�
       resolve();
     });
   });
+
+  {
+    app.post(`${VIDEO_PRODUCTION_WORKFLOW_ENDPOINT}/audition`, asyncRoute(async (req, res) => {
+      const { audioUrl, sourceOffset, duration, speed } = req.body ?? {};
+      if (typeof audioUrl !== 'string' || !/^\/uploads\/[\w.-]+\.(?:wav|mp3|m4a|aac|ogg|mp4|mov|m4v|webm)$/i.test(audioUrl)
+        || ![sourceOffset, duration, speed].every(Number.isFinite) || sourceOffset < 0 || sourceOffset > 3600
+        || duration < .01 || duration > 3600 || speed < .25 || speed > 4) {
+        return res.status(400).json({ code: 'VIDEO_AUDITION_INVALID' });
+      }
+      const { filePath } = resolveUploadedMediaUrlPath(audioUrl);
+      const filter = buildTimelineAudioFilter(0, { trackType: 'dubbing', sourceOffset, duration, speed, volume: 1 }, 'preview', 48000);
+      try {
+        await sendStudioAudition(res, FFMPEG_BINARY, filePath, filter);
+      } catch (error) {
+        if (res.destroyed || res.headersSent) return;
+        logSafeError('studio.audition', error);
+        return res.status(422).json({ code: 'VIDEO_AUDITION_FAILED' });
+      }
+    }));
+    app.post(`${VIDEO_PRODUCTION_WORKFLOW_ENDPOINT}/export`, asyncRoute(async (req, res) => {
+      if (!validExport(req.body)) return res.status(400).json({ code: 'VIDEO_EXPORT_INVALID' });
+      try {
+        for (const group of req.body.groups) for (const clip of group.clips) resolveUploadedMediaUrlPath(clip.audioUrl);
+        await sendStudioExport(req.body, res, FFMPEG_BINARY, (clips, file, timelineDuration, signal) =>
+          mixClipsToAudioFileV2(clips, file, { audioFormat: 'wav', sampleRate: 48000, bitrate: '128k', bitDepth: 24, channelMode: 'stereo', timelineDuration, signal, studioMix: true, loopExport: clips.every(c => c.loop === true) }));
+      } catch (error) {
+        if (res.destroyed || res.headersSent) return;
+        logSafeError('studio.export', error);
+        return res.status(422).json({ code: 'VIDEO_EXPORT_FAILED' });
+      }
+    }));
+    app.post(`${VIDEO_PRODUCTION_WORKFLOW_ENDPOINT}/delivery`, asyncRoute(async (req, res) => {
+      const { videoName, clips, timelineDuration, targetLufs } = req.body ?? {};
+      if (!Array.isArray(clips) || !clips.length || clips.length > 100 || typeof timelineDuration !== 'number'
+        || !Number.isFinite(timelineDuration) || timelineDuration <= 0 || timelineDuration > 3600
+        || typeof targetLufs !== 'number' || !Number.isFinite(targetLufs) || targetLufs < -24 || targetLufs > -12) {
+        return res.status(400).json({ error: '交付参数无效。' });
+      }
+      const { videoPath } = await resolveValidatedUploadedVideo(videoName);
+      for (const clip of clips) resolveUploadedMediaUrlPath(clip?.audioUrl);
+      const directory = getUploadsDir();
+      const mixedPath = path.join(directory, `production-master-${randomUUID()}.wav`);
+      const controller = new AbortController();
+      const abort = () => { if (!res.writableEnded) controller.abort(); };
+      res.on('close', abort);
+      try {
+        await mixClipsToAudioFileV2(clips, mixedPath, { audioFormat: 'wav', sampleRate: 48_000, bitrate: '128k', bitDepth: 24, channelMode: 'stereo', timelineDuration, studioMix: true });
+        controller.signal.throwIfAborted();
+        const delivery = await renderProductionDelivery({ ffmpeg: FFMPEG_BINARY, directory, mixedPath,
+          videoPath, targetLufs, duration: timelineDuration, signal: controller.signal });
+        return res.json(delivery);
+      } finally {
+        res.off('close', abort);
+        await safeUnlink(mixedPath);
+      }
+    }));
+  }
 
   app.post('/api/audio/mix-tracks-v2', asyncRoute(async (req, res) => {
     const {
@@ -8492,7 +8785,7 @@ BGM 最多 1 段。SFX 最多 ${sfxClipLimit} 段；优先保证可见声音事�
       || err?.status === 413
       || err?.statusCode === 413;
     const status = isPayloadTooLarge ? 413 : (Number(err?.status || err?.statusCode) >= 400 && Number(err?.status || err?.statusCode) < 600 ? Number(err?.status || err?.statusCode) : 500);
-    const code = typeof err?.code === 'string' && /^ELEVENLABS_[A-Z_]{1,28}$/.test(err.code) ? err.code : undefined;
+    const code = typeof err?.code === 'string' && /^(?:ELEVENLABS_[A-Z_]{1,28}|COMPANY_POINTS_EXCEEDED)$/.test(err.code) ? err.code : undefined;
     return res.status(status).json({ error: publicError(status), code });
   });
 

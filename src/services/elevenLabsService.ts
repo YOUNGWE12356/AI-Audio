@@ -12,7 +12,7 @@ import {
 } from '../utils/elevenLabsQuality';
 import type { ElevenLabsQualityMode } from '../utils/elevenLabsQuality';
 import { recordElevenLabsResponseUsage } from './usageTracking';
-import { SOUND_EFFECT_POINTS_PER_SECOND } from './companyPointRates';
+import { AUDIO_PROCESSING_POINTS_PER_SECOND, MUSIC_POINTS_PER_SECOND, SOUND_EFFECT_POINTS_PER_SECOND } from './companyPointRates';
 import { prepareSoundEffectPrompt } from './sfxPromptService';
 import { withAudioRequestTimeout } from '../utils/audioRequestTimeout';
 import { getSoundEffectPcmDuration, SOUND_EFFECT_CHANNELS, SOUND_EFFECT_SAMPLE_RATE } from '../utils/soundEffectAudio';
@@ -74,6 +74,7 @@ export const ELEVENLABS_MUSIC_MODELS = [ELEVENLABS_MUSIC_MODEL, ELEVENLABS_MUSIC
 export type ElevenLabsMusicModel = typeof ELEVENLABS_MUSIC_MODELS[number];
 interface ElevenLabsMusicOptions extends ElevenLabsGenerationOptions {
   onModelUsed?: (model: ElevenLabsMusicModel) => void;
+  preserveArrangement?: boolean;
 }
 // Officially documented high-quality v2 output format.
 export const ELEVENLABS_MUSIC_OUTPUT_FORMAT = 'mp3_48000_192';
@@ -102,9 +103,9 @@ export const COMPANY_POINTS_PRICING_VERSION = 'company-v1';
 export const COMPANY_POINTS = {
   standardTtsPerThousandCharacters: 100,
   flashTtsPerThousandCharacters: 50,
-  musicPerSecond: 2.5,
+  musicPerSecond: MUSIC_POINTS_PER_SECOND,
   soundEffectPerSecond: SOUND_EFFECT_POINTS_PER_SECOND,
-  audioProcessingPerSecond: 2,
+  audioProcessingPerSecond: AUDIO_PROCESSING_POINTS_PER_SECOND,
   speechToTextPerSecond: 36 / 60,
   dubbingV2PerSecond: 2200 / 60,
 } as const;
@@ -393,7 +394,14 @@ export async function generateSoundEffect(text: string, duration?: number, optio
       );
 
       if (!response.ok) {
-        throw await soundEffectProviderError(response);
+        const failure = await soundEffectProviderError(response);
+        if (failure.code === 'ELEVENLABS_INVALID_INPUT') {
+          for (const field of failure.validationFields) {
+            logEvent('elevenlabs.sound.invalid_parameter', 'warn', { code: field.toUpperCase() });
+          }
+          if (!failure.validationFields.length) logEvent('elevenlabs.sound.invalid_parameter', 'warn', { code: 'UNSPECIFIED' });
+        }
+        throw failure;
       }
       const pcm = await response.arrayBuffer();
       return { response, pcm };
@@ -429,7 +437,7 @@ export async function generateMusic(
   // Clean all Chinese and non-English characters from the style prompt to keep the music model prompt focused.
   // Lyrics are preserved below because vocal tracks may intentionally use Chinese lyrics.
   let cleanText = text;
-  if (/[\u4e00-\u9fa5]/.test(text)) {
+  if (!options?.preserveArrangement && /[\u4e00-\u9fa5]/.test(text)) {
     cleanText = text.replace(/[\u4e00-\u9fa5]/g, '').trim();
     cleanText = cleanText.replace(/[，。；：！？（）“”‘’【】():-]/g, ' ').replace(/\s+/g, ' ').trim();
   }
@@ -440,8 +448,8 @@ export async function generateMusic(
 
   cleanText = makeMusicPromptPolicyFriendly(cleanText);
 
-  // Limit words
-  cleanText = cleanText.split(/\s+/).slice(0, 45).join(" ");
+  // Video scores carry scene-specific arrangement and cue notes beyond a short style prompt.
+  if (!options?.preserveArrangement) cleanText = cleanText.split(/\s+/).slice(0, 45).join(" ");
 
   const normalizedDurationSeconds = Math.min(600, Math.max(3, duration || 30));
   const musicLengthMs = Math.round(normalizedDurationSeconds * 1000);

@@ -32,7 +32,7 @@ type InputPart = { type: 'input_text'; text: string } | { type: 'input_image'; i
   | { type: 'video_source'; id: string }
   | { type: 'input_audio'; audio_url: string };
 
-export type AiContentRequest = { contents: unknown; config?: Record<string, any>; model?: string; timeoutMs?: number; signal?: AbortSignal; ownVideoFallback?: boolean };
+export type AiContentRequest = { contents: unknown; config?: Record<string, any>; model?: string; timeoutMs?: number; signal?: AbortSignal; ownVideoFallback?: boolean; audioWav?: Buffer };
 export type AiContentResponse = { text: string; modelVersion: string; videoRead?: VideoReadEvidence; fallbackFrames?: number; fallbackAudio?: boolean };
 
 const trimTrailingSlashes = (value: string) => value.replace(/\/+$/, '');
@@ -196,6 +196,10 @@ export const generateAiContent = async (request: AiContentRequest): Promise<AiCo
   if (!gateway) throw Object.assign(new Error('AI 文本/视觉网关尚未配置。'), { status: 503 });
   const parts: InputPart[] = [];
   if (!collectContent(request.contents, parts)) throw hasAudio(request.contents) ? audioUnderstandingUnavailableError() : unsupportedMediaError();
+  if (request.audioWav) {
+    if (!supportsDesignAudio()) throw audioUnderstandingUnavailableError();
+    parts.push({ type: 'input_audio', audio_url: 'data:audio/wav;base64,' + request.audioWav.toString('base64') });
+  }
   const textParts = parts.filter((part): part is { type: 'input_text'; text: string } => part.type === 'input_text');
   if (textParts.length === 0) throw unsupportedMediaError();
   const sources = parts.filter(p => p.type === 'video_source');
