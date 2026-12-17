@@ -6,6 +6,8 @@ import { giftProductionRequirements, verifyVideoProductionTiming, type VideoProd
 import { VIDEO_DUBBING_EMOTIONS, type VideoDubbingEmotion } from './videoDubbingEmotion';
 import { inspectPlan, planningSchema, PlanStructureError } from './videoPlanRecovery';
 import { usesLoopBeds, type StudioCategory } from './studioCategories';
+import { museFlowBrief } from './museFlowKnowledge';
+import { handbook } from './museFlowHandbook';
 
 const overviewSchema = {
   type: 'object', additionalProperties: false, required: ['direction', 'focusRanges'], properties: {
@@ -95,7 +97,7 @@ export function studioPlanCache(now = Date.now) {
 }
 
 export async function prepareVideoScorePrompt(plan: VideoProductionPlan, layer: VideoSoundLayer, description: string,
-  signal: AbortSignal, generate: typeof generateAiContent, loop = false) {
+  signal: AbortSignal, generate: typeof generateAiContent, loop = false, category?: StudioCategory) {
   const relative = (time: number) => Number((time - layer.attack).toFixed(3));
   const events = plan.events.flatMap(event => {
     const core = event.layers.filter(sound => (sound.trackType ?? 'sfx') === 'sfx' && sound.priority === 'core' && !sound.sourceLayerId);
@@ -117,6 +119,7 @@ export async function prepareVideoScorePrompt(plan: VideoProductionPlan, layer: 
 ${loop ? 'Design a seamless instrumental background loop. Use the footage for mood, texture, pace and instrumentation only. Ignore its length. Choose a steady tempo with an integral number of bars in 56 seconds, returning to the same harmony and rhythm. Keep subtle variation, consistent energy, and room for action cues. No intro, final chord, outro, silence, fade or vocals.' : `Lead with distinctive style, mood, instrumentation, and musical pacing that match the actual scene. Describe the introduction, development and ending as one coherent phrase. Preserve explicit exclusions and revision requests. Use music vocabulary, not a literal sound-effects list or a plot summary. For a clip under 12 seconds, avoid a generic full song structure or long introduction. Leave space at the main action cues without layering a competing beat or effects. Use the supplied cue times in seconds relative to the start of the music. Keep the result self-contained, specific, and under 3000 characters. No artist references or vocals.
 Match harmonic tension and rhythmic subdivision to the actual motion, not the names of props. A contact is a space to leave clear, not a request for percussion. Let the last visual state decide whether the final harmony resolves or hangs, and allow the room to decay. Do not invent sung dialogue, foley, or sound effects.
 `}
+${category ? `Use this musical guidance where consistent with the requested scope and duration. ${handbook[category].score}` : ''}
 ${JSON.stringify({ durationSeconds: loop ? 60 : relative(layer.tailEnd), soundDirection: plan.soundDirection, evidence, phases, events: cues, brief: description })}` });
   const { prompt } = JSON.parse(response.text);
   if (typeof prompt !== 'string' || prompt.trim().length < 36 || prompt.length > 3000 || /\p{Script=Han}/u.test(prompt)) {
@@ -305,15 +308,20 @@ type PlanInputs = {
   reusePlan?: ReuseStudioPlan;
   duration: number; scope: VideoProductionScope; signal: AbortSignal; generate: typeof generateAiContent;
   context: string; picture: Awaited<ReturnType<typeof sampleProductionPicture>>; preset?: 'gift'; detailed?: boolean; observationContext?: string; splitTracks?: boolean;
-  partInstruction?: string; category?: StudioCategory; splitOnTimeout?: boolean; recoveryWindow?: boolean;
+  partInstruction?: string; category?: StudioCategory; studioInstruction?: string; splitOnTimeout?: boolean; recoveryWindow?: boolean;
 };
 
 export async function planSampledProduction(input: PlanInputs): Promise<VideoProductionPlan> {
-  const { duration, scope, signal, generate, context, picture, detailed = input.preset === 'gift', observationContext = context } = input;
+  const { duration, scope, signal, generate, picture, detailed = input.preset === 'gift', observationContext = input.context } = input;
   const notes = detailed ? await runPlanningStep('VIDEO_PLAN_OBSERVATIONS_MODEL',
     () => observeGiftPicture(picture.frames, observationContext, picture.direction, scope, generate, signal)) : undefined;
   signal.throwIfAborted();
-  if (!input.splitTracks || scope.voiceOver) return planObservedProduction(input, notes);
+  // Retrieve once from the actual observations, before splitting tracks. Include
+  // the resulting guidance in the cache key so a changed brief invalidates reuse.
+  const brief = input.category && input.studioInstruction !== undefined
+    ? await museFlowBrief(input.category, [input.studioInstruction, picture.direction, notes].join('\n')) : '';
+  const context = brief ? `${brief}\n${input.context}` : input.context;
+  if (!input.splitTracks || scope.voiceOver) return planObservedProduction({ ...input, context }, notes);
 
   // Reuse the full spotting pass. Music spans the cut, while each new effect belongs to one window.
   const count = scope.soundEffects ? Math.min(6, Math.ceil(duration / 18)) : 0;
@@ -335,7 +343,7 @@ export async function planSampledProduction(input: PlanInputs): Promise<VideoPro
         : `本次仅写音效 sfx，起音 attack 必须在 [${start}, ${end}) 秒。用原片绝对秒数，跨段动作和环境声仅在开始段安排，尾音可跨段，不重复前段声音。`;
       const spottingFrames = music ? picture.spottingFrames : picture.spottingFrames.filter(f => f.timestamp >= start - 1 && f.timestamp <= end + 1);
       try {
-        const run = () => planObservedProduction({ ...input, signal: localSignal, partInstruction: task, splitOnTimeout, recoveryWindow,
+        const run = () => planObservedProduction({ ...input, context, signal: localSignal, partInstruction: task, splitOnTimeout, recoveryWindow,
           picture: { ...picture, spottingFrames }, scope: { ...scope, music, soundEffects: !music } }, notes);
         plans[index] = input.reusePlan && input.category
           ? await input.reusePlan([input.category, scope, duration, context, picture.direction, notes, task, picture.frames.map(f => f.timestamp), spottingFrames], run)

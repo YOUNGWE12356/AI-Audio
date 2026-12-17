@@ -299,7 +299,8 @@ export function createVideoProductionRouter(options: {
             } finally { await fs.unlink(temporary).catch(() => undefined); }
           } else if (type === 'bgm') {
             if (duration > 600.000001) throw fail('单段配乐超过 600 秒，请调整制作计划。');
-            const prompt = await prepareVideoScorePrompt(plan, layer, description, signal, options.generate, loop).catch(error => {
+            const category = isStudioCategory(req.body.category) ? req.body.category : undefined;
+            const prompt = await prepareVideoScorePrompt(plan, layer, description, signal, options.generate, loop, category).catch(error => {
               signal.throwIfAborted();
               if (productionFailure(error, '').hardStop) throw error;
               logSafeError('video_production_score_prompt_failed', error);

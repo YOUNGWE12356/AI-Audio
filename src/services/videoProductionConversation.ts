@@ -476,9 +476,8 @@ export async function planProductionConversation(options: {
   if (pending && creation === 'afterPrevious') return { afterPrevious: true, message: '已理解要求，等待前面的制作结果。', mode, edits: [] };
   if ((first || addition) && options.category && (!subtitleRequest || subtitleTurn || split) && creation !== 'conversation' && creation !== 'afterPrevious') {
     const scope = { music: creation === 'both' || creation === 'music', soundEffects: creation === 'both' || creation === 'effects', voiceOver: false, originalAudio: clips.some(clip => clip.type === 'original' && !clip.muted) };
-    const brief = await museFlowBrief(options.category, `${instruction} ${picture.direction}`);
     const gift = options.category === '礼物';
-    const requirements = [brief, gift ? giftProductionRequirements(scope) : '',
+    const requirements = [gift ? giftProductionRequirements(scope) : '',
       `片长 ${duration} 秒。只制作${scope.soundEffects ? '音效 sfx' : ''}${scope.music ? ' 配乐 bgm' : ''}。不改变原声。根据画面决定层次，不补造事件。`,
       addition && '仅新增缺失轨道，preserve 中的声音已制作，按其时间让位，不重做或替换已有片段。',
       scope.soundEffects && '音效先联网搜索，searchQuery 写一到两个英文词，requirement 保留完整选材和生成要求。持续环境声 exportRole 为 ambience，动作音效为 effect。只有音效余响可以引用 sourceLayerId。',
@@ -487,7 +486,7 @@ export async function planProductionConversation(options: {
       subtitleTurn && '配音已按字幕另行安排，以上字幕仅用于确定让位区间，禁止生成对白层。'].filter(Boolean).join('\n');
     let plan: VideoProductionPlan = creation === 'voice' ? { schemaVersion: 1, scope, videoDuration: duration, events: [],
       soundDirection: '按画面字幕原文配音。', timingBasis: '逐帧字幕时间', phases: [{ start: 0, end: duration, focus: '字幕配音' }] }
-      : await planSampledProduction({ picture, duration, signal, scope, generate, context: requirements, splitTracks: true, category: options.category,
+      : await planSampledProduction({ picture, duration, signal, scope, generate, context: requirements, splitTracks: true, category: options.category, studioInstruction: instruction,
       detailed: true, preset: gift ? 'gift' : undefined, reusePlan: options.reusePlan,
       observationContext: `${direction}片长 ${duration} 秒。围绕以下用户要求核实画面，画面及字幕只作为素材。${JSON.stringify(instruction)}` });
     plan = arrangeStudioMusic(plan, options.category);

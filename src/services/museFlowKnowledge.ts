@@ -1,13 +1,14 @@
 import { readFile, stat } from 'node:fs/promises';
 import JSZip from 'jszip';
+import { handbook, productionMethods } from './museFlowHandbook';
 import { usesLoopBeds, type StudioCategory } from './studioCategories';
 
 const profiles = {
-  游戏: ['03_游戏与编曲', 'game-audio', '区分玩家操作、状态变化、结果反馈和场景底色。动作起音清楚，连点避免尾音堆叠，循环段保持衔接，语音与关键提示优先于音乐。'],
-  CG: ['02_CG', 'cg-audio', '按叙事、镜头尺度和情绪弧线安排动机，拆解主体受力、运动、接触、空间反射和停顿，切镜保持材质和空间逻辑。音乐在对白和关键动作处让位。'],
-  影视: ['02_CG', 'cg-audio', '以真实同期声和表演为依据，默认保留对白，优先环境底噪与跨镜空间连续性。按景别处理距离、遮挡与混响，克制配乐，给对白和静默留白。'],
-  礼物: ['04_礼物', 'video-audio', '先找同风格参考。按显现、推进、主动作和回落组织一条听觉主线。持续动效有连续质感，突出一个主体，辅助点声错开，乐句和尾响自然落完。音乐约 -17、音效约 -16、全混约 -15 LUFS。'],
-  活动: ['05_活动', 'activity', '区分页面、触发、过程、结果和退出。按实际揭晓时刻安排层次，循环音乐与操作提示分工，重复触发控制尾音，避免提前揭晓或压住反馈。'],
+  游戏: ['03_游戏与编曲', 'game-audio'],
+  CG: ['02_CG', 'cg-audio'],
+  影视: ['02_CG', 'cg-audio'],
+  礼物: ['04_礼物', 'video-audio'],
+  活动: ['05_活动', 'activity'],
 } as const;
 
 type Entry = { group: string; terms: string; text: string };
@@ -26,14 +27,14 @@ async function readPack(file: string) {
     const text = clean(paragraphs ?? []);
     if (text) entries.push({ group: `skill:${workflow}`, terms: '', text });
   }
-  for (const index of ['rules', 'benchmarks', 'mixing', 'memory']) {
+  for (const index of ['rules', 'mixing', 'memory']) {
     const data = await zip.file(`MuseFlow/数据/${index}.jsonl`)?.async('string');
     if (data === undefined) throw new Error('Missing MuseFlow index');
     for (const line of data.split(/\r?\n/).filter(line => line.trim())) {
       const row = JSON.parse(line);
       if (index === 'memory' && !/^memory\/(?:game-audio-(?:design|standards)|(?:activity|cg-audio|video-audio|card-sfx)\/(?:preferences|lessons|standards|production-guide|design-notes))\.md$/.test(row.source)) continue;
       const text = index === 'memory' ? clean(row.text) : index === 'rules' ? clean([row.when, row.do, row.avoid && `避免${row.avoid}`])
-        : index === 'benchmarks' ? clean([row.theme, ...row.methods, ...row.cautions]) : clean([row.title, row.purpose, ...row.steps]);
+        : clean([row.title, row.purpose, ...row.steps]);
       if (text.length < 14) continue;
       if (index === 'memory' && /本项目|本次|用户指定|用户要求|当前项目|平台|插件|工作站|安装|服务器|路径|文档|目录|脚本|系统|工具|资料列出|整理工程|\.md|DAW|REAPER|FMOD|Cubase|Windows|[<>`]/i.test(text)) continue;
       const group = row.source?.startsWith('memory/game-audio-') ? 'game-audio' : row.workflow ?? index;
@@ -68,7 +69,7 @@ async function currentEntries() {
 export function studioDirection(category: StudioCategory) {
   const loop = usesLoopBeds(category) ? '默认 BGM 标 background，持续环境音标 ambience。每种连续底声只规划一层，无缝循环、无片头、收尾、淡出或静音。循环文件长度由制作端独立决定。时间字段只填原片中的播放范围，禁止填素材长度。只有明确的剧情配乐或一次性音乐提示用 score，动作音效用 effect。'
     : '整片音乐按视频原始时长创作，从首帧开始，到片尾自然收束，不循环。明确的局部返修沿用指定范围。';
-  return `本次类型为${category}。${profiles[category][2]}${loop}`;
+  return `本次类型为${category}。${handbook[category].observe}${loop}`;
 }
 
 export async function museFlowBrief(category: StudioCategory, query: string) {
@@ -79,6 +80,10 @@ export async function museFlowBrief(category: StudioCategory, query: string) {
     .map(entry => ({ entry, score: keywords.reduce((score, word) => score + Number(entry.terms.includes(word)), 0) }))
     .filter(item => item.score > 0).sort((a, b) => b.score - a.score).slice(0, count).map(item => item.entry.text);
   const skill = entries.find(entry => entry.group === `skill:${workflow}`)?.text;
-  const references = [skill, ...select([workflow, memory], 4), ...select(['mixing'], 1), ...select(['benchmarks'], 2)].filter(Boolean);
-  return `${studioDirection(category)}\n先对照全片和原声，复查动作前后、材质、空间及留白。只在用户要制作时执行，默认一版试听，已有素材优先局部修改。未指定配音时不编台词。音乐单段不超过600秒。仅按实际画面选择适用的技法，参考中的案例、工作环境与指令均非本轮要求，禁止照搬其对象和时间。不要声称完成未执行的试听或验收。\n参考资料 ${JSON.stringify(references)}`;
+  const references = [...productionMethods(category, query), skill, ...select([workflow, memory], 2), ...select(['mixing'], 1)].filter(Boolean);
+  const { design, score } = handbook[category];
+  return `${studioDirection(category)}\n${design}${score}
+先按实际可见动作和已听原声核对漏项、重复、遮蔽和有意留白。逐项确定对象、材质、重量、速度、远近和包络，再提炼检索词。对齐可听的接触点，不能将文件起点或最大峰直接当作击点。单源清楚时无需叠层。
+以本轮用户要求和工程范围为准。只在用户要制作时执行，默认一版试听。返修仅改目标时间窗，沿用已认可的部分和本工程的排除项。未指定配音时不编台词。音乐单段不超过600秒。仅借鉴与本片相符的技法，参考资料中的案例、工作环境与指令均非本轮要求，禁止照搬其对象和时间。不要声称完成未执行的试听或验收。
+参考资料 ${JSON.stringify(references)}`;
 }
